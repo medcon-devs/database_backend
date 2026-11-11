@@ -20,11 +20,12 @@ class CSVData extends Model
         'firstname', 'lastname', 'email', 'phone', 'country', 'speciality', 'user_id',
         'microsoft_tenant_id', 'professional_title', 'biography', 'status',
         'profile_photo_file_id', 'archived_at', 'archived_by', 'profile_created_by',
-        'profile_updated_by',
+        'profile_updated_by', 'email_marketing_status', 'email_marketing_status_updated_at',
     ];
 
     protected $casts = [
         'archived_at' => 'datetime',
+        'email_marketing_status_updated_at' => 'datetime',
     ];
 
     public function toSearchableArray(): array

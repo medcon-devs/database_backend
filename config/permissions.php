@@ -69,6 +69,30 @@ return [
                 'whatsapp.responses.export' => 'Export WhatsApp responses',
             ]],
         ]],
+        'email' => ['label' => 'Email', 'subgroups' => [
+            'templates' => ['label' => 'Templates', 'permissions' => [
+                'email.templates.view' => 'View email templates',
+                'email.templates.create' => 'Create email templates',
+                'email.templates.edit' => 'Edit email templates',
+                'email.templates.delete' => 'Delete email templates',
+            ]],
+            'campaigns' => ['label' => 'Campaigns', 'permissions' => [
+                'email.campaigns.view' => 'View email campaigns and reports',
+                'email.campaigns.create' => 'Create email campaigns and send test emails',
+                'email.campaigns.edit' => 'Edit draft or scheduled email campaigns',
+                'email.campaigns.delete' => 'Delete draft email campaigns',
+                'email.campaigns.send' => 'Send or schedule email campaigns',
+                'email.campaigns.cancel' => 'Cancel scheduled or sending email campaigns',
+                'email.campaigns.export' => 'Export email campaign reports',
+            ]],
+            'suppressions' => ['label' => 'Suppression list', 'permissions' => [
+                'email.suppressions.view' => 'View the email suppression list',
+                'email.suppressions.manage' => 'Add or remove suppressed email addresses',
+            ]],
+            'settings' => ['label' => 'Sending setup', 'permissions' => [
+                'email.settings.view' => 'View Amazon SES sending status',
+            ]],
+        ]],
         'activity' => ['label' => 'Activity', 'permissions' => [
             'activity.view_own' => 'View own activity',
             'activity.view_all' => 'View activity for all users',
