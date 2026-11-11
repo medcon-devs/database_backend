@@ -6,6 +6,7 @@
     "license": "MIT",
     "require": {
         "php": "^8.0.2",
+        "aws/aws-sdk-php": "^3.300",
         "doctrine/dbal": "^3.9",
         "firebase/php-jwt": "^6.11",
         "guzzlehttp/guzzle": "^7.2",
