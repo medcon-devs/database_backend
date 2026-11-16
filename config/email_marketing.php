@@ -74,4 +74,8 @@ return [
     ],
 
     'test_subject_prefix' => '[TEST] ',
+
+    // SNS topics allowed to post SES events to /api/webhooks/ses (comma separated ARNs).
+    // Strongly recommended in production; when empty any validly signed topic is accepted.
+    'sns_topic_arns' => array_values(array_filter(array_map('trim', explode(',', (string) env('SES_SNS_TOPIC_ARNS', ''))))),
 ];

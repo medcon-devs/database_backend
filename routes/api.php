@@ -56,6 +56,7 @@ Route::post('auth/microsoft/exchange', [MicrosoftAuthController::class, 'exchang
     ->middleware('throttle:10,1');
 Route::get('webhooks/whatsapp', [WhatsAppWebhookController::class, 'verify']);
 Route::post('webhooks/whatsapp', [WhatsAppWebhookController::class, 'handle']);
+Route::post('webhooks/ses', [\App\Http\Controllers\Email\SesWebhookController::class, 'handle'])->middleware('throttle:1200,1');
 Route::post('v1/whatsapp/consents', [WhatsAppConsentController::class, 'store'])
     ->middleware('throttle:60,1');
 Route::post('v1/contact-submissions', [ContactSubmissionController::class, 'store'])

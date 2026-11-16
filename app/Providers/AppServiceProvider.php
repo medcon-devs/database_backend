@@ -29,6 +29,9 @@ class AppServiceProvider extends ServiceProvider
             ]);
         });
         $this->app->bind(EmailTransport::class, SesEmailTransport::class);
+        // Explicit binding: otherwise the container would inject a default MessageValidator
+        // and skip the cached certificate client.
+        $this->app->singleton(\App\Services\Email\SnsMessageVerifier::class, fn () => new \App\Services\Email\SnsMessageVerifier());
     }
 
     /**
