@@ -174,7 +174,7 @@ class EmailApiTest extends TestCase
         $token = Str::random(48);
         $recipient = EmailCampaignRecipient::create([
             'email_campaign_id' => $campaign->id, 'csv_data_id' => $contact->id, 'email' => $contact->email,
-            'status' => 'delivered', 'unsubscribe_token' => $token,
+            'status' => 'delivered', 'unsubscribe_token' => $token, 'sent_at' => now(), 'delivered_at' => now(),
         ]);
 
         $this->getJson("/api/v1/email/unsubscribe/{$token}")
@@ -189,6 +189,10 @@ class EmailApiTest extends TestCase
 
         $this->postJson("/api/v1/email/unsubscribe/{$token}", ['action' => 'resubscribe'])->assertOk()->assertJsonPath('data.status', 'subscribed');
         $this->assertSame('subscribed', $contact->fresh()->email_marketing_status);
+        // The undone unsubscribe no longer counts in the campaign report.
+        $this->assertSame('delivered', $recipient->fresh()->status);
+        $this->assertNull($recipient->fresh()->unsubscribed_at);
+        $this->withToken($this->token)->getJson("/api/email/campaigns/{$campaign->id}")->assertJsonPath('data.stats.unsubscribed', 0);
 
         $this->getJson('/api/v1/email/unsubscribe/not-a-real-token-123456')->assertNotFound();
     }

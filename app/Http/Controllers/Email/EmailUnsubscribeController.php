@@ -43,6 +43,10 @@ class EmailUnsubscribeController extends Controller
                 EmailSuppression::where('email', mb_strtolower($recipient->email))->where('reason', EmailSuppression::REASON_UNSUBSCRIBED)->delete();
                 $this->contacts($recipient)->where('email_marketing_status', 'unsubscribed')
                     ->update(['email_marketing_status' => 'subscribed', 'email_marketing_status_updated_at' => now()]);
+                // The unsubscribe was undone: the campaign report must not count it any more.
+                if ($recipient->status === 'unsubscribed' || $recipient->unsubscribed_at !== null) {
+                    $recipient->update(['status' => self::statusBeforeUnsubscribe($recipient), 'unsubscribed_at' => null]);
+                }
             });
 
             return $this->ok($this->state($recipient->fresh()), 'You are subscribed again.');
@@ -61,6 +65,18 @@ class EmailUnsubscribeController extends Controller
         });
 
         return $this->ok($this->state($recipient->fresh()), 'You have been unsubscribed.');
+    }
+
+    /** The furthest engagement reached before unsubscribing (timestamps are never cleared). */
+    public static function statusBeforeUnsubscribe(EmailCampaignRecipient $recipient): string
+    {
+        return match (true) {
+            $recipient->clicked_at !== null => 'clicked',
+            $recipient->opened_at !== null => 'opened',
+            $recipient->delivered_at !== null => 'delivered',
+            $recipient->sent_at !== null => 'sent',
+            default => 'pending',
+        };
     }
 
     private function recipient(string $token): EmailCampaignRecipient
