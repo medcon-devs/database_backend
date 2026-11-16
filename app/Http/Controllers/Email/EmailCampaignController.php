@@ -1,0 +1,225 @@
+<?php
+
+namespace App\Http\Controllers\Email;
+
+use App\Exports\EmailCampaignRecipientsExport;
+use App\Http\Controllers\Concerns\EmailApiResponses;
+use App\Http\Controllers\Controller;
+use App\Models\EmailCampaign;
+use App\Models\EmailCampaignRecipient;
+use App\Models\EmailEvent;
+use App\Services\Email\EmailAudienceService;
+use App\Services\Email\EmailCampaignService;
+use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
+use Maatwebsite\Excel\Facades\Excel;
+
+class EmailCampaignController extends Controller
+{
+    use EmailApiResponses;
+
+    private const RECIPIENT_STATUSES = ['pending', 'queued', 'sent', 'delivered', 'opened', 'clicked', 'bounced', 'complained', 'unsubscribed', 'failed', 'suppressed'];
+
+    public function __construct(private EmailCampaignService $campaigns) {}
+
+    public function index(Request $request)
+    {
+        $input = $request->validate([
+            'status' => ['nullable', Rule::in(['draft', 'scheduled', 'sending', 'sent', 'cancelled', 'failed'])],
+            'per_page' => ['nullable', 'integer', 'between:1,100'],
+        ]);
+        $page = EmailCampaign::with('creator:id,name')
+            ->when($input['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
+            ->latest('id')
+            ->paginate((int) ($input['per_page'] ?? 25));
+        $stats = $this->campaigns->stats(collect($page->items())->pluck('id'));
+
+        return $this->paginated(
+            $page,
+            collect($page->items())->map(fn (EmailCampaign $campaign) => $this->campaigns->serialize($campaign, $stats[$campaign->id] ?? [], false))->all(),
+            'Email campaigns retrieved successfully.'
+        );
+    }
+
+    public function store(Request $request)
+    {
+        $input = $request->validate($this->rules(false));
+        $campaign = $this->campaigns->create($input, $request->user()->id);
+
+        return $this->ok($this->campaigns->serialize($campaign->load('creator:id,name')), 'Email campaign created successfully.', 201);
+    }
+
+    public function show(EmailCampaign $campaign)
+    {
+        return $this->ok($this->campaigns->serialize($campaign->load('creator:id,name')), 'Email campaign retrieved successfully.');
+    }
+
+    public function update(Request $request, EmailCampaign $campaign)
+    {
+        if (! $campaign->isEditable()) {
+            return $this->notEditable();
+        }
+        $input = $request->validate($this->rules(true));
+        try {
+            $campaign = $this->campaigns->update($campaign, $input);
+        } catch (\LogicException) {
+            return $this->notEditable();
+        }
+
+        return $this->ok($this->campaigns->serialize($campaign->load('creator:id,name')), 'Email campaign updated successfully.');
+    }
+
+    public function destroy(EmailCampaign $campaign)
+    {
+        if ($campaign->status !== EmailCampaign::STATUS_DRAFT) {
+            return $this->failure('EMAIL_CAMPAIGN_NOT_DRAFT', 'Only draft campaigns can be deleted.', 409);
+        }
+        $campaign->delete();
+
+        return $this->ok(null, 'Email campaign deleted successfully.');
+    }
+
+    public function previewAudience(Request $request, EmailAudienceService $audience)
+    {
+        $input = $request->validate($this->audienceRules(''));
+        if (empty($input['contact_ids']) && empty($input['tag_ids'])) {
+            return $this->failure('EMAIL_AUDIENCE_EMPTY', 'Choose at least one contact or tag.', 422, ['errors' => ['tag_ids' => ['Choose at least one contact or tag.']]]);
+        }
+
+        return $this->ok(
+            $audience->preview($input['contact_ids'] ?? [], $input['tag_ids'] ?? [], $input['exclude_tag_ids'] ?? []),
+            'Email audience preview calculated successfully.'
+        );
+    }
+
+    /** Values the system pre-fills for a test address (the user may edit them before sending). */
+    public function testValues(Request $request, EmailCampaign $campaign)
+    {
+        $input = $request->validate(['email' => ['required', 'email:filter', 'max:255']]);
+
+        return $this->ok(
+            array_merge(['placeholders' => $this->campaigns->placeholders($campaign)], $this->campaigns->testValues($campaign, $input['email'])),
+            'Test values prepared successfully.'
+        );
+    }
+
+    public function sendTest(Request $request, EmailCampaign $campaign)
+    {
+        $input = $request->validate([
+            'emails' => ['required', 'array', 'min:1', 'max:5'],
+            'emails.*' => ['required', 'email:filter', 'max:255', 'distinct'],
+            'values' => ['nullable', 'array', 'max:100'],
+            'values.*' => ['nullable', 'string', 'max:2000'],
+        ]);
+        $results = $this->campaigns->sendTest($campaign, $input['emails'], $input['values'] ?? null);
+        $failed = collect($results)->where('sent', false);
+        if ($failed->count() === count($results)) {
+            return $this->failure('EMAIL_TEST_FAILED', 'The test email could not be sent: '.$failed->first()['error'], 502, ['data' => $results]);
+        }
+
+        return $this->ok($results, $failed->isEmpty() ? 'Test email sent successfully.' : 'Some test emails could not be sent.');
+    }
+
+    public function recipients(Request $request, EmailCampaign $campaign)
+    {
+        $input = $request->validate($this->recipientFilterRules());
+        $page = $this->recipientQuery($campaign, $input)->latest('id')->paginate((int) ($input['per_page'] ?? 50));
+
+        return $this->paginated(
+            $page,
+            collect($page->items())->map(fn (EmailCampaignRecipient $recipient) => [
+                'id' => $recipient->id,
+                'email' => $recipient->email,
+                'firstname' => $recipient->firstname,
+                'lastname' => $recipient->lastname,
+                'contact_id' => $recipient->csv_data_id,
+                'status' => $recipient->status,
+                'sent_at' => $recipient->sent_at?->toIso8601String(),
+                'delivered_at' => $recipient->delivered_at?->toIso8601String(),
+                'opened_at' => $recipient->opened_at?->toIso8601String(),
+                'clicked_at' => $recipient->clicked_at?->toIso8601String(),
+                'bounced_at' => $recipient->bounced_at?->toIso8601String(),
+                'error_message' => $recipient->error_message,
+            ])->all(),
+            'Email campaign recipients retrieved successfully.'
+        );
+    }
+
+    public function exportRecipients(Request $request, EmailCampaign $campaign)
+    {
+        $input = $request->validate($this->recipientFilterRules());
+
+        return Excel::download(
+            new EmailCampaignRecipientsExport($this->recipientQuery($campaign, $input)->orderBy('id')),
+            'email-campaign-'.$campaign->id.'-recipients-'.now()->format('Y-m-d').'.xlsx'
+        );
+    }
+
+    public function links(EmailCampaign $campaign)
+    {
+        $links = EmailEvent::query()
+            ->where('email_campaign_id', $campaign->id)
+            ->where('event_type', 'click')
+            ->whereNotNull('link_hash')
+            ->groupBy('link_hash')
+            ->selectRaw('MIN(link_url) as url, COUNT(*) as clicks, COUNT(DISTINCT email_campaign_recipient_id) as unique_clicks')
+            ->orderByDesc('clicks')
+            ->get()
+            ->map(fn ($row) => ['url' => $row->url, 'clicks' => (int) $row->clicks, 'unique_clicks' => (int) $row->unique_clicks]);
+
+        return $this->ok($links, 'Email campaign link statistics retrieved successfully.');
+    }
+
+    private function recipientQuery(EmailCampaign $campaign, array $input)
+    {
+        return $campaign->recipients()->when($input['status'] ?? null, fn ($query, $status) => $query->where('status', $status));
+    }
+
+    private function rules(bool $updating): array
+    {
+        $required = $updating ? 'sometimes' : 'required';
+
+        return array_merge([
+            'name' => [$required, 'string', 'max:150'],
+            'subject' => [$updating ? 'sometimes' : 'required_without:template_id', 'string', 'max:255'],
+            'preheader' => ['nullable', 'string', 'max:255'],
+            'from_name' => [$updating ? 'sometimes' : 'nullable', 'string', 'max:150'],
+            'from_email' => [$updating ? 'sometimes' : 'nullable', 'email:filter', 'max:255', $this->fromEmailRule()],
+            'reply_to' => ['nullable', 'email:filter', 'max:255'],
+            'template_id' => ['nullable', 'integer', Rule::exists('email_templates', 'id')],
+            'html' => [$updating ? 'sometimes' : 'required_without:template_id', 'string', 'max:1000000'],
+            'variables' => ['nullable', 'array', 'max:100'],
+            'variables.*' => ['array'],
+            'variables.*.source' => ['required', Rule::in(['field', 'text'])],
+            'variables.*.field' => ['nullable', 'string', 'max:50'],
+            'variables.*.fallback' => ['nullable', 'string', 'max:500'],
+            'variables.*.value' => ['nullable', 'string', 'max:2000'],
+            'audience' => [$updating ? 'sometimes' : 'nullable', 'array'],
+        ], $this->audienceRules('audience.'));
+    }
+
+    private function audienceRules(string $prefix): array
+    {
+        return [
+            $prefix.'contact_ids' => ['nullable', 'array', 'max:50000'],
+            $prefix.'contact_ids.*' => ['integer'],
+            $prefix.'tag_ids' => ['nullable', 'array', 'max:100'],
+            $prefix.'tag_ids.*' => ['integer', Rule::exists('tags', 'id')],
+            $prefix.'exclude_tag_ids' => ['nullable', 'array', 'max:100'],
+            $prefix.'exclude_tag_ids.*' => ['integer', Rule::exists('tags', 'id')],
+        ];
+    }
+
+    private function recipientFilterRules(): array
+    {
+        return [
+            'status' => ['nullable', Rule::in(self::RECIPIENT_STATUSES)],
+            'per_page' => ['nullable', 'integer', 'between:1,100'],
+        ];
+    }
+
+    private function notEditable()
+    {
+        return $this->failure('EMAIL_CAMPAIGN_ALREADY_STARTED', 'Campaign sending has already started and it can no longer be edited.', 409);
+    }
+}

@@ -22,6 +22,12 @@ use App\Http\Controllers\WhatsAppConsentController;
 use App\Http\Controllers\WhatsAppController;
 use App\Http\Controllers\WhatsAppConversationController;
 use App\Http\Controllers\WhatsAppWebhookController;
+use App\Http\Controllers\Email\EmailCampaignController;
+use App\Http\Controllers\Email\EmailStatusController;
+use App\Http\Controllers\Email\EmailSuppressionController;
+use App\Http\Controllers\Email\EmailTemplateController;
+use App\Http\Controllers\Email\EmailUnsubscribeController;
+use App\Http\Controllers\Email\EmailVariableController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
@@ -54,6 +60,9 @@ Route::post('v1/whatsapp/consents', [WhatsAppConsentController::class, 'store'])
     ->middleware('throttle:60,1');
 Route::post('v1/contact-submissions', [ContactSubmissionController::class, 'store'])
     ->middleware('throttle:60,1');
+// Public email unsubscribe (Next.js page + RFC 8058 one-click button). Token-based, no auth.
+Route::get('v1/email/unsubscribe/{token}', [EmailUnsubscribeController::class, 'show'])->middleware('throttle:30,1');
+Route::post('v1/email/unsubscribe/{token}', [EmailUnsubscribeController::class, 'update'])->middleware('throttle:30,1');
 
 Route::get('/test-timezone', function () {
     return now()->toDateTimeString(); // This should return the current time in Dubai
@@ -156,6 +165,30 @@ Route::group(['middleware' => ['auth:api', 'active.user']], function () {
     Route::get('whatsapp/conversations/{phone}', [WhatsAppConversationController::class, 'show'])->middleware('permission:whatsapp.inbox.view');
     Route::post('whatsapp/conversations/{phone}/messages', [WhatsAppConversationController::class, 'send'])->middleware(['permission:whatsapp.inbox.reply', 'throttle:30,1']);
     Route::post('whatsapp/conversations/{phone}/read', [WhatsAppConversationController::class, 'markRead'])->middleware('permission:whatsapp.inbox.mark_read');
+    // Email marketing (Amazon SES)
+    Route::get('email/status', [EmailStatusController::class, 'show'])->middleware(['permission:email.settings.view,email.campaigns.create,email.campaigns.edit', 'throttle:30,1']);
+    Route::post('email/variables/extract', [EmailVariableController::class, 'extract'])->middleware('permission:email.templates.create,email.templates.edit,email.campaigns.create,email.campaigns.edit');
+    Route::get('email/templates', [EmailTemplateController::class, 'index'])->middleware('permission:email.templates.view,email.campaigns.create');
+    Route::post('email/templates', [EmailTemplateController::class, 'store'])->middleware('permission:email.templates.create');
+    Route::get('email/templates/{template}', [EmailTemplateController::class, 'show'])->middleware('permission:email.templates.view,email.campaigns.create');
+    Route::patch('email/templates/{template}', [EmailTemplateController::class, 'update'])->middleware('permission:email.templates.edit');
+    Route::delete('email/templates/{template}', [EmailTemplateController::class, 'destroy'])->middleware('permission:email.templates.delete');
+    Route::get('email/campaigns', [EmailCampaignController::class, 'index'])->middleware('permission:email.campaigns.view');
+    Route::post('email/campaigns', [EmailCampaignController::class, 'store'])->middleware('permission:email.campaigns.create');
+    Route::post('email/campaigns/audience-preview', [EmailCampaignController::class, 'previewAudience'])->middleware(['permission:email.campaigns.create,email.campaigns.edit', 'throttle:30,1']);
+    Route::get('email/campaigns/{campaign}', [EmailCampaignController::class, 'show'])->middleware('permission:email.campaigns.view');
+    Route::patch('email/campaigns/{campaign}', [EmailCampaignController::class, 'update'])->middleware('permission:email.campaigns.edit');
+    Route::delete('email/campaigns/{campaign}', [EmailCampaignController::class, 'destroy'])->middleware('permission:email.campaigns.delete');
+    Route::post('email/campaigns/{campaign}/test-values', [EmailCampaignController::class, 'testValues'])->middleware('permission:email.campaigns.create,email.campaigns.edit');
+    Route::post('email/campaigns/{campaign}/test', [EmailCampaignController::class, 'sendTest'])->middleware(['permission:email.campaigns.create,email.campaigns.edit', 'throttle:10,1']);
+    Route::get('email/campaigns/{campaign}/recipients', [EmailCampaignController::class, 'recipients'])->middleware('permission:email.campaigns.view');
+    Route::get('email/campaigns/{campaign}/recipients/export', [EmailCampaignController::class, 'exportRecipients'])->middleware(['permission:email.campaigns.export', 'throttle:10,1']);
+    Route::get('email/campaigns/{campaign}/links', [EmailCampaignController::class, 'links'])->middleware('permission:email.campaigns.view');
+    Route::get('email/suppressions', [EmailSuppressionController::class, 'index'])->middleware('permission:email.suppressions.view');
+    Route::post('email/suppressions', [EmailSuppressionController::class, 'store'])->middleware('permission:email.suppressions.manage');
+    Route::get('email/suppressions/export', [EmailSuppressionController::class, 'export'])->middleware(['permission:email.suppressions.view', 'throttle:10,1']);
+    Route::delete('email/suppressions/{suppression}', [EmailSuppressionController::class, 'destroy'])->middleware('permission:email.suppressions.manage');
+
     Route::post('ai-search', [AiSearchController::class, 'search'])
         ->middleware(['permission:contacts.view', 'throttle:30,1']);
     Route::post('upload-csv', [CSVController::class, 'uploadData'])->middleware('permission:contacts.import');

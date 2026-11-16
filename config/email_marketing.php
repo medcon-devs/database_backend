@@ -31,6 +31,9 @@ return [
     'from_name' => env('EMAIL_MARKETING_FROM_NAME', 'Medcon'),
     'reply_to' => env('EMAIL_MARKETING_REPLY_TO'),
 
+    // Sender addresses must belong to a domain verified in Amazon SES.
+    'allowed_from_domains' => array_values(array_filter(array_map('trim', explode(',', (string) env('EMAIL_ALLOWED_FROM_DOMAINS', 'medcon-me.com'))))),
+
     /*
     |--------------------------------------------------------------------------
     | Unsubscribe
