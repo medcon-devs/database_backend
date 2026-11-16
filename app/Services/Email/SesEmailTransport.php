@@ -4,6 +4,7 @@ namespace App\Services\Email;
 
 use Aws\Exception\AwsException;
 use Aws\SesV2\SesV2Client;
+use GuzzleHttp\Promise\Utils;
 use Throwable;
 
 /** Sends through Amazon SES API v2 (SendEmail, simple content with custom headers). */
@@ -22,6 +23,47 @@ class SesEmailTransport implements EmailTransport
     public function __construct(private SesV2Client $client) {}
 
     public function send(EmailMessage $message): string
+    {
+        try {
+            $result = $this->client->sendEmail($this->request($message));
+        } catch (AwsException $exception) {
+            throw $this->classify($exception);
+        } catch (Throwable $exception) {
+            // Connection problems and timeouts are temporary.
+            throw new EmailTransportException($exception->getMessage(), EmailTransportException::KIND_RETRYABLE, null, $exception);
+        }
+
+        return (string) $result['MessageId'];
+    }
+
+    public function sendBatch(array $messages): array
+    {
+        $promises = [];
+        foreach ($messages as $key => $message) {
+            $promises[$key] = $this->client->sendEmailAsync($this->request($message));
+        }
+
+        $results = [];
+        foreach (Utils::settle($promises)->wait() as $key => $outcome) {
+            if ($outcome['state'] === 'fulfilled') {
+                $results[$key] = (string) $outcome['value']['MessageId'];
+            } elseif ($outcome['reason'] instanceof AwsException) {
+                $results[$key] = $this->classify($outcome['reason']);
+            } else {
+                $reason = $outcome['reason'];
+                $results[$key] = new EmailTransportException(
+                    $reason instanceof Throwable ? $reason->getMessage() : 'Unknown sending error.',
+                    EmailTransportException::KIND_RETRYABLE,
+                    null,
+                    $reason instanceof Throwable ? $reason : null,
+                );
+            }
+        }
+
+        return $results;
+    }
+
+    private function request(EmailMessage $message): array
     {
         $request = [
             'FromEmailAddress' => $this->formatAddress($message->fromName, $message->fromEmail),
@@ -49,16 +91,7 @@ class SesEmailTransport implements EmailTransport
             $request['ConfigurationSetName'] = $configurationSet;
         }
 
-        try {
-            $result = $this->client->sendEmail($request);
-        } catch (AwsException $exception) {
-            throw $this->classify($exception);
-        } catch (Throwable $exception) {
-            // Connection problems and timeouts are temporary.
-            throw new EmailTransportException($exception->getMessage(), EmailTransportException::KIND_RETRYABLE, null, $exception);
-        }
-
-        return (string) $result['MessageId'];
+        return $request;
     }
 
     private function classify(AwsException $exception): EmailTransportException

@@ -22,6 +22,25 @@ return [
 
     'queue' => env('EMAIL_QUEUE', 'email'),
 
+    // A batch job stops after this many seconds and re-queues the rest, so it always
+    // finishes well before queue.connections.database.retry_after (90s).
+    'batch_time_budget' => (int) env('EMAIL_BATCH_TIME_BUDGET', 60),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Safety switches
+    |--------------------------------------------------------------------------
+    | bulk_sending_enabled: campaigns can only be sent/scheduled when true. Keep it
+    | false on developer machines (the local database holds real contacts).
+    | recipient_allowlist: when not empty, campaign emails go ONLY to these addresses
+    | or @domains; everyone else is skipped. Use it to rehearse a full campaign.
+    | require_async_queue: refuse to send while QUEUE_CONNECTION=sync (the request
+    | would block for the whole campaign).
+    */
+    'bulk_sending_enabled' => filter_var(env('EMAIL_BULK_SENDING_ENABLED', false), FILTER_VALIDATE_BOOL),
+    'recipient_allowlist' => array_values(array_filter(array_map(fn ($item) => mb_strtolower(trim($item)), explode(',', (string) env('EMAIL_RECIPIENT_ALLOWLIST', ''))))),
+    'require_async_queue' => filter_var(env('EMAIL_REQUIRE_ASYNC_QUEUE', true), FILTER_VALIDATE_BOOL),
+
     /*
     |--------------------------------------------------------------------------
     | Sender defaults

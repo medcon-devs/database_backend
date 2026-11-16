@@ -18,6 +18,10 @@ class Kernel extends ConsoleKernel
             ->everyMinute()
             ->withoutOverlapping();
 
+        $schedule->command('email:dispatch-scheduled-campaigns')
+            ->everyMinute()
+            ->withoutOverlapping();
+
         $schedule->command('contact-media:purge-expired')
             ->dailyAt('02:30')
             ->withoutOverlapping();

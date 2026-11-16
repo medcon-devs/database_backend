@@ -23,7 +23,7 @@ class EmailCampaign extends Model
         'html', 'variables', 'contact_ids', 'tag_ids', 'exclude_tag_ids', 'status',
         'recipient_count', 'excluded_invalid_email_count', 'excluded_duplicate_email_count',
         'excluded_unsubscribed_count', 'excluded_suppressed_count',
-        'scheduled_at', 'started_at', 'sent_at', 'cancelled_at', 'created_by',
+        'scheduled_at', 'started_at', 'sent_at', 'cancelled_at', 'last_error', 'created_by',
     ];
 
     protected $casts = [

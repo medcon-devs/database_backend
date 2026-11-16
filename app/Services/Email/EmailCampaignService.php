@@ -229,6 +229,7 @@ class EmailCampaignService
             'started_at' => $campaign->started_at?->toIso8601String(),
             'sent_at' => $campaign->sent_at?->toIso8601String(),
             'cancelled_at' => $campaign->cancelled_at?->toIso8601String(),
+            'last_error' => $campaign->last_error,
             'created_by' => $campaign->relationLoaded('creator') && $campaign->creator
                 ? ['id' => $campaign->creator->id, 'name' => $campaign->creator->name]
                 : null,

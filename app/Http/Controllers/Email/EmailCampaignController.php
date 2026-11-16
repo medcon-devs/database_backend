@@ -9,7 +9,9 @@ use App\Models\EmailCampaign;
 use App\Models\EmailCampaignRecipient;
 use App\Models\EmailEvent;
 use App\Services\Email\EmailAudienceService;
+use App\Services\Email\EmailCampaignSender;
 use App\Services\Email\EmailCampaignService;
+use Illuminate\Support\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Maatwebsite\Excel\Facades\Excel;
@@ -118,6 +120,59 @@ class EmailCampaignController extends Controller
         }
 
         return $this->ok($results, $failed->isEmpty() ? 'Test email sent successfully.' : 'Some test emails could not be sent.');
+    }
+
+    /**
+     * Send now (no body) or schedule ({"scheduled_at": ISO-8601 UTC}).
+     */
+    public function send(Request $request, EmailCampaign $campaign, EmailCampaignSender $sender)
+    {
+        if (! $campaign->isEditable()) {
+            return $this->failure('EMAIL_CAMPAIGN_CANNOT_BE_SENT', 'This campaign has already been sent, cancelled or is sending.', 409);
+        }
+        $input = $request->validate(['scheduled_at' => ['nullable', 'date', 'after:now', 'before:+1 year']]);
+
+        if (! config('email_marketing.bulk_sending_enabled')) {
+            return $this->failure('EMAIL_BULK_SENDING_DISABLED', 'Campaign sending is disabled on this server (EMAIL_BULK_SENDING_ENABLED=false). Test emails still work.', 423);
+        }
+        if (config('email_marketing.require_async_queue') && config('queue.default') === 'sync') {
+            return $this->failure('EMAIL_QUEUE_REQUIRED', 'A background queue worker is required to send campaigns (QUEUE_CONNECTION is "sync").', 409);
+        }
+        if ($errors = $this->campaigns->mappingErrors($campaign)) {
+            return $this->failure('EMAIL_VARIABLES_INCOMPLETE', 'Choose a value for every placeholder before sending.', 422, ['errors' => ['variables' => array_values($errors)], 'data' => ['variable_errors' => $errors]]);
+        }
+        if (empty($campaign->contact_ids) && empty($campaign->tag_ids)) {
+            return $this->failure('EMAIL_AUDIENCE_EMPTY', 'Choose at least one contact or tag before sending.', 422);
+        }
+        $domain = mb_strtolower(substr(strrchr($campaign->from_email, '@') ?: '', 1));
+        if (! in_array($domain, array_map('mb_strtolower', config('email_marketing.allowed_from_domains', [])), true)) {
+            return $this->failure('EMAIL_SENDER_NOT_VERIFIED', 'The sender address must use a verified domain.', 422);
+        }
+
+        $result = isset($input['scheduled_at'])
+            // The app and database store naive datetimes in app.timezone (Asia/Dubai):
+            // convert the incoming ISO/UTC instant to that zone, never store UTC wall time.
+            ? $sender->schedule($campaign, Carbon::parse($input['scheduled_at'])->setTimezone(config('app.timezone')))
+            : $sender->sendNow($campaign);
+        if (! $result) {
+            return $this->failure('EMAIL_CAMPAIGN_CANNOT_BE_SENT', 'This campaign is no longer editable.', 409);
+        }
+
+        return $this->ok(
+            $this->campaigns->serialize($result->load('creator:id,name')),
+            isset($input['scheduled_at']) ? 'Email campaign scheduled successfully.' : 'Email campaign queued for sending.',
+            202
+        );
+    }
+
+    public function cancel(EmailCampaign $campaign, EmailCampaignSender $sender)
+    {
+        $cancelled = $sender->cancel($campaign);
+        if (! $cancelled) {
+            return $this->failure('EMAIL_CAMPAIGN_CANNOT_BE_CANCELLED', 'Only scheduled or sending campaigns can be cancelled.', 409);
+        }
+
+        return $this->ok($this->campaigns->serialize($cancelled->load('creator:id,name')), 'Email campaign cancelled.');
     }
 
     public function recipients(Request $request, EmailCampaign $campaign)

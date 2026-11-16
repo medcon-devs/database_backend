@@ -181,6 +181,8 @@ Route::group(['middleware' => ['auth:api', 'active.user']], function () {
     Route::delete('email/campaigns/{campaign}', [EmailCampaignController::class, 'destroy'])->middleware('permission:email.campaigns.delete');
     Route::post('email/campaigns/{campaign}/test-values', [EmailCampaignController::class, 'testValues'])->middleware('permission:email.campaigns.create,email.campaigns.edit');
     Route::post('email/campaigns/{campaign}/test', [EmailCampaignController::class, 'sendTest'])->middleware(['permission:email.campaigns.create,email.campaigns.edit', 'throttle:10,1']);
+    Route::post('email/campaigns/{campaign}/send', [EmailCampaignController::class, 'send'])->middleware(['permission:email.campaigns.send', 'throttle:10,1']);
+    Route::post('email/campaigns/{campaign}/cancel', [EmailCampaignController::class, 'cancel'])->middleware('permission:email.campaigns.cancel');
     Route::get('email/campaigns/{campaign}/recipients', [EmailCampaignController::class, 'recipients'])->middleware('permission:email.campaigns.view');
     Route::get('email/campaigns/{campaign}/recipients/export', [EmailCampaignController::class, 'exportRecipients'])->middleware(['permission:email.campaigns.export', 'throttle:10,1']);
     Route::get('email/campaigns/{campaign}/links', [EmailCampaignController::class, 'links'])->middleware('permission:email.campaigns.view');

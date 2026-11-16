@@ -45,6 +45,11 @@ class EmailApiTest extends TestCase
 
                 return 'fake-'.count($this->sent);
             }
+
+            public function sendBatch(array $messages): array
+            {
+                return array_map(fn (EmailMessage $message) => $this->send($message), $messages);
+            }
         });
         $this->admin = User::factory()->create(['access_type' => 'FULL']);
         $this->token = JWTAuth::fromUser($this->admin);
