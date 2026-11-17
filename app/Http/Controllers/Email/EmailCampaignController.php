@@ -257,6 +257,8 @@ class EmailCampaignController extends Controller
             // from_email / reply_to are fixed by the sending setup and ignored if sent.
             'template_id' => ['nullable', 'integer', Rule::exists('email_templates', 'id')],
             'html' => ['nullable', 'string', 'max:1000000'],
+            // Planned send time saved on a draft (does NOT schedule it: only POST /send does). null clears it.
+            'scheduled_at' => ['nullable', 'date', 'after:now', 'before:+1 year'],
             'variables' => ['nullable', 'array', 'max:100'],
             'variables.*' => ['array'],
             'variables.*.source' => ['required', Rule::in(['field', 'text'])],

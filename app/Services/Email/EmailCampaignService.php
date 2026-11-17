@@ -68,6 +68,13 @@ class EmailCampaignService
             }
             // The sender identity is fixed in the sending setup, whatever the client sends.
             $attributes += $this->fixedSender();
+            // A planned send time on a draft. The status stays "draft": the scheduler only starts
+            // campaigns that were explicitly scheduled through POST /send. Stored in app.timezone.
+            if (array_key_exists('scheduled_at', $input)) {
+                $attributes['scheduled_at'] = $input['scheduled_at']
+                    ? \Illuminate\Support\Carbon::parse($input['scheduled_at'])->setTimezone(config('app.timezone'))
+                    : null;
+            }
             if (array_key_exists('audience', $input)) {
                 $audience = $input['audience'] ?? [];
                 $attributes['contact_ids'] = $this->ids($audience['contact_ids'] ?? []);

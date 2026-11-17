@@ -175,6 +175,27 @@ class EmailApiTest extends TestCase
         $this->withToken($this->token)->patchJson('/api/email/campaigns/'.$response->json('data.id'), ['name' => 'Webinar 2'])->assertOk();
     }
 
+    public function test_a_send_time_can_be_saved_on_a_draft_without_scheduling_it(): void
+    {
+        $id = $this->withToken($this->token)->postJson('/api/email/campaigns', $this->campaignPayload())->json('data.id');
+        $at = now()->addDays(2)->utc()->toIso8601String();
+
+        $this->withToken($this->token)->patchJson("/api/email/campaigns/{$id}", ['scheduled_at' => $at])
+            ->assertOk()->assertJsonPath('data.status', 'draft');
+        // Stored as Dubai wall-clock time, and the same instant comes back.
+        $this->assertEqualsWithDelta(now()->addDays(2)->timestamp, EmailCampaign::find($id)->scheduled_at->timestamp, 5);
+
+        // A saved plan alone never starts a campaign, even when its time has passed.
+        EmailCampaign::whereKey($id)->update(['scheduled_at' => now()->subMinute()]);
+        $this->assertSame(0, app(\App\Services\Email\EmailCampaignSender::class)->dispatchDue());
+        $this->assertSame('draft', EmailCampaign::find($id)->status);
+
+        $this->withToken($this->token)->patchJson("/api/email/campaigns/{$id}", ['scheduled_at' => now()->subHour()->utc()->toIso8601String()])
+            ->assertStatus(422)->assertJsonValidationErrors('scheduled_at');
+        $this->withToken($this->token)->patchJson("/api/email/campaigns/{$id}", ['scheduled_at' => null])
+            ->assertOk()->assertJsonPath('data.scheduled_at', null);
+    }
+
     public function test_users_without_create_permission_cannot_duplicate(): void
     {
         $source = EmailCampaign::create($this->campaignPayload(['created_by' => $this->admin->id]));
