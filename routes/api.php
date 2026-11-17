@@ -180,6 +180,7 @@ Route::group(['middleware' => ['auth:api', 'active.user']], function () {
     Route::get('email/campaigns/{campaign}', [EmailCampaignController::class, 'show'])->middleware('permission:email.campaigns.view');
     Route::patch('email/campaigns/{campaign}', [EmailCampaignController::class, 'update'])->middleware('permission:email.campaigns.edit');
     Route::delete('email/campaigns/{campaign}', [EmailCampaignController::class, 'destroy'])->middleware('permission:email.campaigns.delete');
+    Route::post('email/campaigns/{campaign}/clone', [EmailCampaignController::class, 'duplicate'])->middleware('permission:email.campaigns.create');
     Route::post('email/campaigns/{campaign}/test-values', [EmailCampaignController::class, 'testValues'])->middleware('permission:email.campaigns.create,email.campaigns.edit');
     Route::post('email/campaigns/{campaign}/test', [EmailCampaignController::class, 'sendTest'])->middleware(['permission:email.campaigns.create,email.campaigns.edit', 'throttle:10,1']);
     Route::post('email/campaigns/{campaign}/send', [EmailCampaignController::class, 'send'])->middleware(['permission:email.campaigns.send', 'throttle:10,1']);

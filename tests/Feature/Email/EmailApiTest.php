@@ -32,6 +32,9 @@ class EmailApiTest extends TestCase
         parent::setUp();
         config([
             'email_marketing.allowed_from_domains' => ['medcon-me.com'],
+            'email_marketing.from_email' => 'no-reply@medcon-me.com',
+            'email_marketing.from_name' => 'Medcon',
+            'email_marketing.reply_to' => 'info@medcon-me.com',
             'email_marketing.unsubscribe.page_url' => 'https://database.example.test/unsubscribe',
         ]);
         $sent = &$this->sent;
@@ -115,10 +118,70 @@ class EmailApiTest extends TestCase
             ->assertStatus(409)->assertJsonPath('code', 'EMAIL_CAMPAIGN_ALREADY_STARTED');
     }
 
-    public function test_sender_must_use_a_verified_domain(): void
+    public function test_sender_and_reply_to_are_fixed_by_the_sending_setup(): void
     {
-        $this->withToken($this->token)->postJson('/api/email/campaigns', $this->campaignPayload(['from_email' => 'news@gmail.com']))
-            ->assertStatus(422)->assertJsonValidationErrors('from_email');
+        $id = $this->withToken($this->token)->postJson('/api/email/campaigns', $this->campaignPayload(['from_email' => 'news@gmail.com', 'reply_to' => 'someone@gmail.com']))
+            ->assertCreated()
+            ->assertJsonPath('data.from_email', 'no-reply@medcon-me.com')
+            ->assertJsonPath('data.reply_to', 'info@medcon-me.com')->json('data.id');
+
+        $this->withToken($this->token)->patchJson("/api/email/campaigns/{$id}", ['from_email' => 'x@gmail.com', 'reply_to' => 'y@gmail.com', 'from_name' => 'Medcon Events'])
+            ->assertOk()
+            ->assertJsonPath('data.from_email', 'no-reply@medcon-me.com')
+            ->assertJsonPath('data.reply_to', 'info@medcon-me.com')
+            ->assertJsonPath('data.from_name', 'Medcon Events');
+    }
+
+    public function test_drafts_can_be_saved_while_still_incomplete(): void
+    {
+        $id = $this->withToken($this->token)->postJson('/api/email/campaigns', ['name' => 'Untitled campaign'])
+            ->assertCreated()->assertJsonPath('data.subject', '')->assertJsonPath('data.html', '')->assertJsonPath('data.status', 'draft')->json('data.id');
+
+        $this->withToken($this->token)->patchJson("/api/email/campaigns/{$id}", ['subject' => 'Hello', 'html' => '<p>Hi</p>'])->assertOk();
+        // The user clears the fields again.
+        $this->withToken($this->token)->patchJson("/api/email/campaigns/{$id}", ['subject' => '', 'html' => '', 'preheader' => ''])
+            ->assertOk()->assertJsonPath('data.subject', '')->assertJsonPath('data.html', '');
+    }
+
+    public function test_a_campaign_can_be_duplicated_as_a_fresh_draft(): void
+    {
+        $suffix = Str::lower(Str::random(8));
+        $contact = $this->contact("c-{$suffix}@example.test");
+        $source = EmailCampaign::create($this->campaignPayload([
+            'name' => 'Webinar', 'status' => 'sent', 'created_by' => $this->admin->id, 'recipient_count' => 5, 'sent_at' => now(),
+            'contact_ids' => [$contact->id], 'tag_ids' => [], 'exclude_tag_ids' => [],
+            'variables' => ['name' => ['source' => 'field', 'field' => 'firstname', 'fallback' => '']],
+            'from_email' => 'old-sender@medcon-me.com',
+        ]));
+        EmailCampaignRecipient::create(['email_campaign_id' => $source->id, 'email' => $contact->email, 'status' => 'delivered', 'unsubscribe_token' => Str::random(48)]);
+
+        $response = $this->withToken($this->token)->postJson("/api/email/campaigns/{$source->id}/clone")
+            ->assertCreated()
+            ->assertJsonPath('data.name', 'Copy of Webinar')
+            ->assertJsonPath('data.status', 'draft')
+            ->assertJsonPath('data.subject', $source->subject)
+            ->assertJsonPath('data.html', $source->html)
+            ->assertJsonPath('data.variables.name.field', 'firstname')
+            ->assertJsonPath('data.audience.contact_ids', [$contact->id])
+            ->assertJsonPath('data.from_email', 'no-reply@medcon-me.com')
+            ->assertJsonPath('data.recipient_count', 0)
+            ->assertJsonPath('data.stats.sent', 0)
+            ->assertJsonPath('data.sent_at', null);
+
+        $this->assertNotSame($source->id, $response->json('data.id'));
+        $this->assertSame('sent', $source->fresh()->status);
+        $this->assertSame(0, EmailCampaignRecipient::where('email_campaign_id', $response->json('data.id'))->count());
+        // The copy is editable.
+        $this->withToken($this->token)->patchJson('/api/email/campaigns/'.$response->json('data.id'), ['name' => 'Webinar 2'])->assertOk();
+    }
+
+    public function test_users_without_create_permission_cannot_duplicate(): void
+    {
+        $source = EmailCampaign::create($this->campaignPayload(['created_by' => $this->admin->id]));
+        // One request per test: the JWT guard caches the first authenticated user.
+        $viewer = User::factory()->create(['access_type' => 'R']);
+
+        $this->withToken(JWTAuth::fromUser($viewer))->postJson("/api/email/campaigns/{$source->id}/clone")->assertForbidden();
     }
 
     public function test_audience_preview_endpoint(): void

@@ -25,25 +25,26 @@ class EmailCampaignService
     public function create(array $input, int $userId): EmailCampaign
     {
         $input = $this->withTemplateDefaults($input);
-        $placeholders = $this->variables->extract($input['subject'], $input['preheader'] ?? null, $input['html']);
+        // Drafts are saved automatically while the user is still typing, so they may be incomplete.
+        $subject = (string) ($input['subject'] ?? '');
+        $html = (string) ($input['html'] ?? '');
+        $placeholders = $this->variables->extract($subject, $input['preheader'] ?? null, $html);
         $audience = $input['audience'] ?? [];
 
-        return EmailCampaign::create([
+        return EmailCampaign::create(array_merge([
             'name' => $input['name'],
-            'subject' => $input['subject'],
+            'subject' => $subject,
             'preheader' => $input['preheader'] ?? null,
-            'from_name' => $input['from_name'] ?? config('email_marketing.from_name'),
-            'from_email' => mb_strtolower(trim($input['from_email'] ?? config('email_marketing.from_email'))),
-            'reply_to' => $input['reply_to'] ?? config('email_marketing.reply_to'),
+            'from_name' => ($input['from_name'] ?? null) ?: config('email_marketing.from_name'),
             'template_id' => $input['template_id'] ?? null,
-            'html' => $input['html'],
+            'html' => $html,
             'variables' => $this->variables->normalizeMapping($placeholders, $input['variables'] ?? []),
             'contact_ids' => $this->ids($audience['contact_ids'] ?? []),
             'tag_ids' => $this->ids($audience['tag_ids'] ?? []),
             'exclude_tag_ids' => $this->ids($audience['exclude_tag_ids'] ?? []),
             'status' => EmailCampaign::STATUS_DRAFT,
             'created_by' => $userId,
-        ]);
+        ], $this->fixedSender()));
     }
 
     /** @throws \LogicException when the campaign is no longer editable */
@@ -55,10 +56,18 @@ class EmailCampaignService
                 throw new \LogicException('Campaign sending has already started.');
             }
 
-            $attributes = collect($input)->only(['name', 'subject', 'preheader', 'from_name', 'reply_to', 'template_id', 'html'])->all();
-            if (array_key_exists('from_email', $input)) {
-                $attributes['from_email'] = mb_strtolower(trim($input['from_email']));
+            $attributes = collect($input)->only(['name', 'subject', 'preheader', 'from_name', 'template_id', 'html'])->all();
+            // Empty strings arrive as null (ConvertEmptyStringsToNull); the columns are NOT NULL.
+            foreach (['subject', 'html'] as $column) {
+                if (array_key_exists($column, $attributes)) {
+                    $attributes[$column] = (string) $attributes[$column];
+                }
             }
+            if (array_key_exists('from_name', $attributes) && ! $attributes['from_name']) {
+                $attributes['from_name'] = config('email_marketing.from_name');
+            }
+            // The sender identity is fixed in the sending setup, whatever the client sends.
+            $attributes += $this->fixedSender();
             if (array_key_exists('audience', $input)) {
                 $audience = $input['audience'] ?? [];
                 $attributes['contact_ids'] = $this->ids($audience['contact_ids'] ?? []);
@@ -77,6 +86,34 @@ class EmailCampaignService
 
             return $campaign->fresh();
         });
+    }
+
+    /** The sender identity every campaign uses (config/email_marketing.php). */
+    public function fixedSender(): array
+    {
+        return [
+            'from_email' => mb_strtolower(trim((string) config('email_marketing.from_email'))),
+            'reply_to' => config('email_marketing.reply_to') ?: null,
+        ];
+    }
+
+    /** Make a copy of a campaign as a new draft: same content, variables and audience, no results. */
+    public function duplicate(EmailCampaign $source, int $userId): EmailCampaign
+    {
+        return EmailCampaign::create(array_merge([
+            'name' => mb_substr('Copy of '.$source->name, 0, 150),
+            'subject' => $source->subject,
+            'preheader' => $source->preheader,
+            'from_name' => $source->from_name ?: config('email_marketing.from_name'),
+            'template_id' => $source->template_id,
+            'html' => $source->html,
+            'variables' => $source->variables,
+            'contact_ids' => $source->contact_ids,
+            'tag_ids' => $source->tag_ids,
+            'exclude_tag_ids' => $source->exclude_tag_ids,
+            'status' => EmailCampaign::STATUS_DRAFT,
+            'created_by' => $userId,
+        ], $this->fixedSender()));
     }
 
     /** @return list<string> */

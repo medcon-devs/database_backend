@@ -71,6 +71,13 @@ class EmailCampaignController extends Controller
         return $this->ok($this->campaigns->serialize($campaign->load('creator:id,name')), 'Email campaign updated successfully.');
     }
 
+    public function duplicate(Request $request, EmailCampaign $campaign)
+    {
+        $copy = $this->campaigns->duplicate($campaign, $request->user()->id);
+
+        return $this->ok($this->campaigns->serialize($copy->load('creator:id,name')), 'Email campaign duplicated successfully.', 201);
+    }
+
     public function destroy(EmailCampaign $campaign)
     {
         if ($campaign->status !== EmailCampaign::STATUS_DRAFT) {
@@ -138,6 +145,9 @@ class EmailCampaignController extends Controller
         if (config('email_marketing.require_async_queue') && config('queue.default') === 'sync') {
             return $this->failure('EMAIL_QUEUE_REQUIRED', 'A background queue worker is required to send campaigns (QUEUE_CONNECTION is "sync").', 409);
         }
+        if (trim($campaign->subject) === '' || trim(strip_tags($campaign->html)) === '' && ! preg_match('/<img\b/i', $campaign->html)) {
+            return $this->failure('EMAIL_CONTENT_INCOMPLETE', 'Add a subject line and the email HTML before sending.', 422);
+        }
         if ($errors = $this->campaigns->mappingErrors($campaign)) {
             return $this->failure('EMAIL_VARIABLES_INCOMPLETE', 'Choose a value for every placeholder before sending.', 422, ['errors' => ['variables' => array_values($errors)], 'data' => ['variable_errors' => $errors]]);
         }
@@ -148,6 +158,9 @@ class EmailCampaignController extends Controller
         if (! in_array($domain, array_map('mb_strtolower', config('email_marketing.allowed_from_domains', [])), true)) {
             return $this->failure('EMAIL_SENDER_NOT_VERIFIED', 'The sender address must use a verified domain.', 422);
         }
+
+        // Always send from the fixed identity, even for drafts saved before it was changed.
+        $campaign->update($this->campaigns->fixedSender());
 
         $result = isset($input['scheduled_at'])
             // The app and database store naive datetimes in app.timezone (Asia/Dubai):
@@ -236,13 +249,14 @@ class EmailCampaignController extends Controller
 
         return array_merge([
             'name' => [$required, 'string', 'max:150'],
-            'subject' => [$updating ? 'sometimes' : 'required_without:template_id', 'string', 'max:255'],
+            // Subject and HTML may be empty while a draft is being written (autosave);
+            // they are checked again when the campaign is sent.
+            'subject' => ['nullable', 'string', 'max:255'],
             'preheader' => ['nullable', 'string', 'max:255'],
-            'from_name' => [$updating ? 'sometimes' : 'nullable', 'string', 'max:150'],
-            'from_email' => [$updating ? 'sometimes' : 'nullable', 'email:filter', 'max:255', $this->fromEmailRule()],
-            'reply_to' => ['nullable', 'email:filter', 'max:255'],
+            'from_name' => ['nullable', 'string', 'max:150'],
+            // from_email / reply_to are fixed by the sending setup and ignored if sent.
             'template_id' => ['nullable', 'integer', Rule::exists('email_templates', 'id')],
-            'html' => [$updating ? 'sometimes' : 'required_without:template_id', 'string', 'max:1000000'],
+            'html' => ['nullable', 'string', 'max:1000000'],
             'variables' => ['nullable', 'array', 'max:100'],
             'variables.*' => ['array'],
             'variables.*.source' => ['required', Rule::in(['field', 'text'])],

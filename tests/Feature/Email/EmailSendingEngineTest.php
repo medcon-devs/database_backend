@@ -117,6 +117,21 @@ class EmailSendingEngineTest extends TestCase
         $this->withToken($this->token)->postJson("/api/email/campaigns/{$campaign->id}/send", [])->assertStatus(422)->assertJsonPath('code', 'EMAIL_VARIABLES_INCOMPLETE');
     }
 
+    public function test_an_incomplete_draft_cannot_be_sent_and_the_sender_is_forced_to_the_setup(): void
+    {
+        config(['email_marketing.from_email' => 'no-reply@medcon-me.com', 'email_marketing.reply_to' => 'info@medcon-me.com']);
+        Queue::fake();
+        [$campaign] = $this->campaignFor(['a' => []], ['subject' => '', 'html' => '', 'variables' => []]);
+
+        $this->withToken($this->token)->postJson("/api/email/campaigns/{$campaign->id}/send", [])
+            ->assertStatus(422)->assertJsonPath('code', 'EMAIL_CONTENT_INCOMPLETE');
+
+        $campaign->update(['subject' => 'Live', 'html' => '<p>Hi</p>', 'from_email' => 'old@medcon-me.com', 'reply_to' => null]);
+        $this->withToken($this->token)->postJson("/api/email/campaigns/{$campaign->id}/send", [])->assertStatus(202);
+        $this->assertSame('no-reply@medcon-me.com', $campaign->fresh()->from_email);
+        $this->assertSame('info@medcon-me.com', $campaign->fresh()->reply_to);
+    }
+
     public function test_send_now_and_schedule(): void
     {
         Queue::fake();

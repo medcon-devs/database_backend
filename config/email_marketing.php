@@ -48,7 +48,8 @@ return [
     */
     'from_email' => env('EMAIL_MARKETING_FROM_ADDRESS', 'no-reply@medcon-me.com'),
     'from_name' => env('EMAIL_MARKETING_FROM_NAME', 'Medcon'),
-    'reply_to' => env('EMAIL_MARKETING_REPLY_TO'),
+    // Fixed sender identity: campaigns always use these (the user cannot change them per campaign).
+    'reply_to' => env('EMAIL_MARKETING_REPLY_TO', 'info@medcon-me.com'),
 
     // Sender addresses must belong to a domain verified in Amazon SES.
     'allowed_from_domains' => array_values(array_filter(array_map('trim', explode(',', (string) env('EMAIL_ALLOWED_FROM_DOMAINS', 'medcon-me.com'))))),

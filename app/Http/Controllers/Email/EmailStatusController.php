@@ -75,6 +75,11 @@ class EmailStatusController extends Controller
             'mode' => 'sandbox',
             'region' => config('services.ses.region'),
             'configuration_set' => config('email_marketing.configuration_set'),
+            'sender' => [
+                'from_name' => config('email_marketing.from_name'),
+                'from_email' => config('email_marketing.from_email'),
+                'reply_to' => config('email_marketing.reply_to'),
+            ],
             'daily_quota' => null,
             'sent_last_24h' => null,
             'max_send_rate' => null,
