@@ -6,6 +6,7 @@ use App\Models\CSVData;
 use App\Models\EmailCampaignRecipient;
 use App\Models\EmailEvent;
 use App\Models\EmailSuppression;
+use App\Models\EmailTransactionalMessage;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -29,16 +30,18 @@ class EmailEventProcessor
         $mail = $event['mail'] ?? [];
         $sesMessageId = $mail['messageId'] ?? null;
         $recipient = $this->recipient($mail);
+        $transactional = $recipient ? null : $this->transactional($mail);
         $occurredAt = $this->occurredAt($type, $event);
         $link = $type === 'click' ? (string) ($event['click']['link'] ?? '') : '';
 
-        return DB::transaction(function () use ($snsMessageId, $event, $type, $sesMessageId, $recipient, $occurredAt, $link) {
+        return DB::transaction(function () use ($snsMessageId, $event, $type, $sesMessageId, $recipient, $transactional, $occurredAt, $link) {
             $inserted = DB::table('email_events')->insertOrIgnore([
                 'sns_message_id' => $snsMessageId,
                 'event_type' => $type,
                 'ses_message_id' => $sesMessageId,
                 'email_campaign_id' => $recipient?->email_campaign_id,
                 'email_campaign_recipient_id' => $recipient?->id,
+                'transactional_message_id' => $transactional?->id,
                 'email' => $recipient?->email ?? ($event['mail']['destination'][0] ?? null),
                 'link_url' => $link !== '' ? mb_substr($link, 0, 2000) : null,
                 'link_hash' => $link !== '' ? hash('sha256', $link) : null,
@@ -48,6 +51,10 @@ class EmailEventProcessor
             ]);
             if ($inserted === 0) {
                 return false;
+            }
+
+            if ($transactional) {
+                $this->applyToTransactional($transactional, $type, $event, $occurredAt);
             }
 
             match ($type) {
@@ -91,6 +98,50 @@ class EmailEventProcessor
         }
 
         return isset($mail['messageId']) ? EmailCampaignRecipient::where('ses_message_id', $mail['messageId'])->first() : null;
+    }
+
+    /** Transactional emails carry our transactional_id tag (the SES message id is the fallback). */
+    private function transactional(array $mail): ?EmailTransactionalMessage
+    {
+        $tagged = $mail['tags']['transactional_id'][0] ?? null;
+        if (is_string($tagged) && $tagged !== '') {
+            $message = EmailTransactionalMessage::where('public_id', $tagged)->first();
+            if ($message) {
+                return $message;
+            }
+        }
+
+        return isset($mail['messageId']) ? EmailTransactionalMessage::where('provider_message_id', $mail['messageId'])->first() : null;
+    }
+
+    /**
+     * sent < delivered. A permanent bounce or a complaint is final; a transient bounce
+     * (Amazon keeps retrying) and engagement events never change the status.
+     */
+    private function applyToTransactional(EmailTransactionalMessage $message, string $type, array $event, Carbon $at): void
+    {
+        $final = [EmailTransactionalMessage::STATUS_BOUNCED, EmailTransactionalMessage::STATUS_COMPLAINED];
+        $updates = match ($type) {
+            'delivery' => ['delivered_at' => $message->delivered_at ?? $at]
+                + (in_array($message->status, [...$final, EmailTransactionalMessage::STATUS_DELIVERED], true) ? [] : ['status' => EmailTransactionalMessage::STATUS_DELIVERED]),
+            'bounce' => ($event['bounce']['bounceType'] ?? '') === 'Permanent' && $message->status !== EmailTransactionalMessage::STATUS_COMPLAINED
+                ? [
+                    'status' => EmailTransactionalMessage::STATUS_BOUNCED,
+                    'bounced_at' => $message->bounced_at ?? $at,
+                    'bounce_type' => mb_substr('Permanent'.(isset($event['bounce']['bounceSubType']) ? '/'.$event['bounce']['bounceSubType'] : ''), 0, 40),
+                    'error' => mb_substr((string) ($event['bounce']['bouncedRecipients'][0]['diagnosticCode'] ?? 'Permanent bounce'), 0, 2000),
+                ] : [],
+            'complaint' => ['status' => EmailTransactionalMessage::STATUS_COMPLAINED, 'complained_at' => $message->complained_at ?? $at],
+            'reject', 'rendering_failure' => in_array($message->status, $final, true) ? [] : [
+                'status' => EmailTransactionalMessage::STATUS_FAILED,
+                'error_code' => 'SES_'.strtoupper($type),
+                'error' => mb_substr((string) ($event['reject']['reason'] ?? $event['failure']['errorMessage'] ?? $type), 0, 2000),
+            ],
+            default => [],
+        };
+        if ($updates !== []) {
+            $message->update($updates);
+        }
     }
 
     private function occurredAt(string $type, array $event): Carbon

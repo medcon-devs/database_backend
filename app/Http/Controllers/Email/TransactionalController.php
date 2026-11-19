@@ -75,6 +75,27 @@ class TransactionalController extends Controller
         return $this->ok($this->describe($message) + ['duplicate' => $duplicate], $duplicate ? 'This request was already accepted.' : 'Email accepted for sending.', $duplicate ? 200 : 202);
     }
 
+    /** A system may only read messages sent with its own key. */
+    public function show(Request $request, string $publicId)
+    {
+        $message = EmailTransactionalMessage::where('public_id', $publicId)
+            ->where('api_key_id', $request->attributes->get('email_api_key')->id)->first();
+        if (! $message) {
+            return $this->failure('MESSAGE_NOT_FOUND', 'No message with this id was sent with this key.', 404);
+        }
+
+        return $this->ok($this->describe($message) + [
+            'subject' => $message->subject,
+            'sent_at' => $message->sent_at?->toIso8601String(),
+            'delivered_at' => $message->delivered_at?->toIso8601String(),
+            'bounced_at' => $message->bounced_at?->toIso8601String(),
+            'complained_at' => $message->complained_at?->toIso8601String(),
+            'bounce_type' => $message->bounce_type,
+            'error_code' => $message->error_code,
+            'error' => $message->error,
+        ], 'Message retrieved successfully.');
+    }
+
     private function describe(EmailTransactionalMessage $message): array
     {
         return [

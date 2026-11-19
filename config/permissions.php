@@ -100,6 +100,9 @@ return [
                 'email.api_keys.view' => 'View API keys used by other systems to send email',
                 'email.api_keys.manage' => 'Create, edit and revoke API keys',
             ]],
+            'messages' => ['label' => 'Message log', 'permissions' => [
+                'email.messages.view' => 'View the log of emails sent by other systems through the API',
+            ]],
         ]],
         'activity' => ['label' => 'Activity', 'permissions' => [
             'activity.view_own' => 'View own activity',
