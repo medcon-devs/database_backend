@@ -50,6 +50,15 @@ Every `{{variable}}` used must be present in `variables`; values are HTML-escape
 
 Always send an `Idempotency-Key` when a retry is possible (network timeouts): it prevents duplicate emails.
 
+## Check a message's status
+```
+GET /api/v1/transactional/messages/{id}      (the `data.id` returned by send)
+Authorization: Bearer mk_…
+```
+Returns `status`: `queued` → `sent` (handed to Amazon) → `delivered`, or `bounced` (permanent), `complained`, `failed`,
+plus `sent_at` / `delivered_at` / `bounced_at` / `bounce_type` / `error`. Only messages sent with the same key are visible (404 otherwise).
+`delivered` arrives from Amazon via SNS a few seconds to minutes after sending; do not poll faster than once every few seconds.
+
 ## Example (PHP)
 ```php
 $response = Http::withToken(env('MEDCON_MAIL_KEY'))
@@ -64,4 +73,5 @@ $response = Http::withToken(env('MEDCON_MAIL_KEY'))
 - `EMAIL_TRANSACTIONAL_ENABLED=true` in the server `.env` (default is **false**).
 - The queue worker must also listen to the priority queue, **first**:
   `php artisan queue:work database --queue=email-priority,email,default`
+- Message log: Medcon → Email → **Message log** (permission `email.messages.view`; grant it to roles on production).
 - The message body is erased from the database as soon as the email is sent.
