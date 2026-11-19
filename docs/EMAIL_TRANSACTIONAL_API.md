@@ -45,7 +45,8 @@ Every `{{variable}}` used must be present in `variables`; values are HTML-escape
 | 401 | Missing, invalid, expired or revoked key (`INVALID_API_KEY`). |
 | 403 | The key cannot send from that domain (`SENDER_DOMAIN_NOT_ALLOWED`). |
 | 422 | Invalid input, `MISSING_VARIABLES`, `RECIPIENT_SUPPRESSED` (bounced/complained before), `CONTENT_INCOMPLETE`. |
-| 429 | `RATE_LIMITED` (per-minute limit, see `Retry-After`) or `DAILY_LIMIT_REACHED`. |
+| 429 | `RATE_LIMITED` (per-minute limit, see `Retry-After`), `DAILY_LIMIT_REACHED` (this key) or `DOMAIN_DAILY_LIMIT_REACHED` (all keys on that domain). |
+| 423 | `DOMAIN_PAUSED`: the sender domain is paused (by an admin, or automatically after high bounce/complaint rates). |
 | 503 | `TRANSACTIONAL_DISABLED`: sending through the API is switched off on this server. |
 
 Always send an `Idempotency-Key` when a retry is possible (network timeouts): it prevents duplicate emails.
@@ -75,3 +76,5 @@ $response = Http::withToken(env('MEDCON_MAIL_KEY'))
   `php artisan queue:work database --queue=email-priority,email,default`
 - Message log: Medcon → Email → **Message log** (permission `email.messages.view`; grant it to roles on production).
 - The message body is erased from the database as soon as the email is sent.
+- Domain health: `php artisan schedule:run` must run every minute (cron). It runs `email:check-domain-health` hourly, which pauses a domain when, over 7 days with at least 100 emails sent, bounces exceed 5% or complaints exceed 0.1% (`EMAIL_DOMAIN_*` in `.env`). Resume it in Email → Domains.
+- A paused domain also blocks campaigns from that domain (scheduled ones wait until it is resumed). A campaign already sending is not interrupted.
