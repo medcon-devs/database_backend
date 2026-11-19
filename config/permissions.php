@@ -92,6 +92,10 @@ return [
             'settings' => ['label' => 'Sending setup', 'permissions' => [
                 'email.settings.view' => 'View Amazon SES sending status',
             ]],
+            'domains' => ['label' => 'Sending domains', 'permissions' => [
+                'email.domains.view' => 'View sending domains and sender profiles',
+                'email.domains.manage' => 'Add sending domains and manage sender profiles',
+            ]],
         ]],
         'activity' => ['label' => 'Activity', 'permissions' => [
             'activity.view_own' => 'View own activity',

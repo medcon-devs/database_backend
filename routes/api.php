@@ -23,7 +23,9 @@ use App\Http\Controllers\WhatsAppController;
 use App\Http\Controllers\WhatsAppConversationController;
 use App\Http\Controllers\WhatsAppWebhookController;
 use App\Http\Controllers\Email\EmailCampaignController;
+use App\Http\Controllers\Email\EmailDomainController;
 use App\Http\Controllers\Email\EmailFolderController;
+use App\Http\Controllers\Email\EmailSenderProfileController;
 use App\Http\Controllers\Email\EmailReportController;
 use App\Http\Controllers\Email\EmailStatusController;
 use App\Http\Controllers\Email\EmailSuppressionController;
@@ -170,6 +172,15 @@ Route::group(['middleware' => ['auth:api', 'active.user']], function () {
     Route::post('whatsapp/conversations/{phone}/read', [WhatsAppConversationController::class, 'markRead'])->middleware('permission:whatsapp.inbox.mark_read');
     // Email marketing (Amazon SES)
     Route::get('email/status', [EmailStatusController::class, 'show'])->middleware(['permission:email.settings.view,email.campaigns.create,email.campaigns.edit', 'throttle:120,1,email-status']);
+    Route::get('email/domains', [EmailDomainController::class, 'index'])->middleware('permission:email.domains.view');
+    Route::post('email/domains', [EmailDomainController::class, 'store'])->middleware(['permission:email.domains.manage', 'throttle:20,1,email-domain']);
+    Route::post('email/domains/{domain}/refresh', [EmailDomainController::class, 'refresh'])->middleware(['permission:email.domains.manage', 'throttle:30,1,email-domain']);
+    Route::delete('email/domains/{domain}', [EmailDomainController::class, 'destroy'])->middleware(['permission:email.domains.manage', 'throttle:20,1,email-domain']);
+    Route::get('email/sender-profiles', [EmailSenderProfileController::class, 'index'])->middleware('permission:email.domains.view,email.campaigns.create,email.campaigns.edit,email.campaigns.view');
+    Route::post('email/sender-profiles', [EmailSenderProfileController::class, 'store'])->middleware('permission:email.domains.manage');
+    Route::patch('email/sender-profiles/{profile}', [EmailSenderProfileController::class, 'update'])->middleware('permission:email.domains.manage');
+    Route::post('email/sender-profiles/{profile}/default', [EmailSenderProfileController::class, 'makeDefault'])->middleware('permission:email.domains.manage');
+    Route::delete('email/sender-profiles/{profile}', [EmailSenderProfileController::class, 'destroy'])->middleware('permission:email.domains.manage');
     Route::post('email/variables/extract', [EmailVariableController::class, 'extract'])->middleware('permission:email.templates.create,email.templates.edit,email.campaigns.create,email.campaigns.edit');
     Route::get('email/templates', [EmailTemplateController::class, 'index'])->middleware('permission:email.templates.view,email.campaigns.create');
     Route::post('email/templates', [EmailTemplateController::class, 'store'])->middleware('permission:email.templates.create');

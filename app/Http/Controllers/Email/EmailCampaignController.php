@@ -167,13 +167,11 @@ class EmailCampaignController extends Controller
         if (empty($campaign->contact_ids) && empty($campaign->tag_ids)) {
             return $this->failure('EMAIL_AUDIENCE_EMPTY', 'Choose at least one contact or tag before sending.', 422);
         }
-        $domain = mb_strtolower(substr(strrchr($campaign->from_email, '@') ?: '', 1));
-        if (! in_array($domain, array_map('mb_strtolower', config('email_marketing.allowed_from_domains', [])), true)) {
+        // Always send from the campaign's sender profile (or the default one), even for drafts saved earlier.
+        $campaign->update($this->campaigns->fixedSender($campaign->sender_profile_id));
+        if (! app(\App\Services\Email\EmailSenderService::class)->allows($campaign->from_email)) {
             return $this->failure('EMAIL_SENDER_NOT_VERIFIED', 'The sender address must use a verified domain.', 422);
         }
-
-        // Always send from the fixed identity, even for drafts saved before it was changed.
-        $campaign->update($this->campaigns->fixedSender());
 
         $result = isset($input['scheduled_at'])
             // The app and database store naive datetimes in app.timezone (Asia/Dubai):
@@ -267,7 +265,12 @@ class EmailCampaignController extends Controller
             'subject' => ['nullable', 'string', 'max:255'],
             'preheader' => ['nullable', 'string', 'max:255'],
             'from_name' => ['nullable', 'string', 'max:150'],
-            // from_email / reply_to are fixed by the sending setup and ignored if sent.
+            // from_email / reply_to come from the chosen sender profile and are ignored if sent.
+            'sender_profile_id' => ['nullable', 'integer', Rule::exists('email_sender_profiles', 'id'), function (string $attribute, mixed $value, \Closure $fail) {
+                if ($value && ! app(\App\Services\Email\EmailSenderService::class)->usable(\App\Models\EmailSenderProfile::with('domain')->find($value))) {
+                    $fail('This sender profile belongs to a domain that is not verified yet.');
+                }
+            }],
             'template_id' => ['nullable', 'integer', Rule::exists('email_templates', 'id')],
             // Only used when creating; use POST email/campaigns/move to change it later.
             'folder_id' => ['nullable', 'integer', Rule::exists('email_campaign_folders', 'id')],

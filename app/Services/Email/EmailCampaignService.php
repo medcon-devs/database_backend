@@ -21,6 +21,7 @@ class EmailCampaignService
         private EmailComposer $composer,
         private EmailTransport $transport,
         private EmailFolderService $folderService,
+        private EmailSenderService $senders,
     ) {}
 
     public function create(array $input, int $userId): EmailCampaign
@@ -36,7 +37,7 @@ class EmailCampaignService
             'name' => $input['name'],
             'subject' => $subject,
             'preheader' => $input['preheader'] ?? null,
-            'from_name' => ($input['from_name'] ?? null) ?: config('email_marketing.from_name'),
+            'from_name' => ($input['from_name'] ?? null) ?: $this->senders->fromNameFor($input['sender_profile_id'] ?? null),
             'template_id' => $input['template_id'] ?? null,
             'folder_id' => $input['folder_id'] ?? null,
             'html' => $html,
@@ -46,7 +47,7 @@ class EmailCampaignService
             'exclude_tag_ids' => $this->ids($audience['exclude_tag_ids'] ?? []),
             'status' => EmailCampaign::STATUS_DRAFT,
             'created_by' => $userId,
-        ], $this->fixedSender()));
+        ], $this->fixedSender($input['sender_profile_id'] ?? null)));
     }
 
     /** @throws \LogicException when the campaign is no longer editable */
@@ -68,8 +69,13 @@ class EmailCampaignService
             if (array_key_exists('from_name', $attributes) && ! $attributes['from_name']) {
                 $attributes['from_name'] = config('email_marketing.from_name');
             }
-            // The sender identity is fixed in the sending setup, whatever the client sends.
-            $attributes += $this->fixedSender();
+            // The sender address comes from the chosen sender profile, never from free text sent by the client.
+            $profileChanged = array_key_exists('sender_profile_id', $input) && $input['sender_profile_id'] !== $campaign->sender_profile_id;
+            $attributes += $this->fixedSender(array_key_exists('sender_profile_id', $input) ? $input['sender_profile_id'] : $campaign->sender_profile_id);
+            // Picking another profile also switches the display name, unless a name was sent with it.
+            if ($profileChanged && ! array_key_exists('from_name', $attributes)) {
+                $attributes['from_name'] = $this->senders->fromNameFor($attributes['sender_profile_id']);
+            }
             // A planned send time on a draft. The status stays "draft": the scheduler only starts
             // campaigns that were explicitly scheduled through POST /send. Stored in app.timezone.
             if (array_key_exists('scheduled_at', $input)) {
@@ -97,13 +103,10 @@ class EmailCampaignService
         });
     }
 
-    /** The sender identity every campaign uses (config/email_marketing.php). */
-    public function fixedSender(): array
+    /** Sender address, reply-to and profile id stored on a campaign (null profile = the default one). */
+    public function fixedSender(?int $profileId = null): array
     {
-        return [
-            'from_email' => mb_strtolower(trim((string) config('email_marketing.from_email'))),
-            'reply_to' => config('email_marketing.reply_to') ?: null,
-        ];
+        return $this->senders->attributes($profileId);
     }
 
     /** Make a copy of a campaign as a new draft: same content, variables and audience, no results. */
@@ -113,7 +116,7 @@ class EmailCampaignService
             'name' => mb_substr('Copy of '.$source->name, 0, 150),
             'subject' => $source->subject,
             'preheader' => $source->preheader,
-            'from_name' => $source->from_name ?: config('email_marketing.from_name'),
+            'from_name' => $source->from_name ?: $this->senders->fromNameFor($source->sender_profile_id),
             'template_id' => $source->template_id,
             // Copied next to the original unless a folder (or "no folder") was chosen explicitly.
             'folder_id' => $chooseFolder ? $folderId : $source->folder_id,
@@ -124,7 +127,7 @@ class EmailCampaignService
             'exclude_tag_ids' => $source->exclude_tag_ids,
             'status' => EmailCampaign::STATUS_DRAFT,
             'created_by' => $userId,
-        ], $this->fixedSender()));
+        ], $this->fixedSender($source->sender_profile_id)));
     }
 
     /** @return list<string> */
@@ -208,6 +211,7 @@ class EmailCampaignService
             'from_name' => $campaign->from_name,
             'from_email' => $campaign->from_email,
             'reply_to' => $campaign->reply_to,
+            'sender_profile_id' => $campaign->sender_profile_id,
         ];
     }
 
@@ -254,6 +258,7 @@ class EmailCampaignService
             'from_name' => $campaign->from_name,
             'from_email' => $campaign->from_email,
             'reply_to' => $campaign->reply_to,
+            'sender_profile_id' => $campaign->sender_profile_id,
             'template_id' => $campaign->template_id,
             'folder_id' => $campaign->folder_id,
             'folder_path' => $this->folderService->path($campaign->folder_id, $folders),
