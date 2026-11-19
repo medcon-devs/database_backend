@@ -11,6 +11,7 @@ use App\Models\EmailEvent;
 use App\Services\Email\EmailAudienceService;
 use App\Services\Email\EmailCampaignSender;
 use App\Services\Email\EmailCampaignService;
+use App\Services\Email\EmailFolderService;
 use Illuminate\Support\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -22,23 +23,33 @@ class EmailCampaignController extends Controller
 
     private const RECIPIENT_STATUSES = ['pending', 'queued', 'sent', 'delivered', 'opened', 'clicked', 'bounced', 'complained', 'unsubscribed', 'failed', 'suppressed'];
 
-    public function __construct(private EmailCampaignService $campaigns) {}
+    public function __construct(private EmailCampaignService $campaigns, private EmailFolderService $folderService) {}
 
     public function index(Request $request)
     {
         $input = $request->validate([
             'status' => ['nullable', Rule::in(['draft', 'scheduled', 'sending', 'sent', 'cancelled', 'failed'])],
             'per_page' => ['nullable', 'integer', 'between:1,100'],
+            // A folder id, or "none" for campaigns that are not in any folder. Omit for every campaign.
+            'folder_id' => ['nullable', 'regex:/^(none|\d+)$/'],
+            'include_subfolders' => ['nullable', 'boolean'],
         ]);
+        $folders = $this->folderService->all();
         $page = EmailCampaign::with('creator:id,name')
             ->when($input['status'] ?? null, fn ($query, $status) => $query->where('status', $status))
+            ->when(($input['folder_id'] ?? null) === 'none', fn ($query) => $query->whereNull('folder_id'))
+            ->when(isset($input['folder_id']) && $input['folder_id'] !== 'none', function ($query) use ($input, $folders) {
+                $id = (int) $input['folder_id'];
+                $ids = ! empty($input['include_subfolders']) ? $this->folderService->withDescendants($id, $folders) : [$id];
+                $query->whereIn('folder_id', $ids);
+            })
             ->latest('id')
             ->paginate((int) ($input['per_page'] ?? 25));
         $stats = $this->campaigns->stats(collect($page->items())->pluck('id'));
 
         return $this->paginated(
             $page,
-            collect($page->items())->map(fn (EmailCampaign $campaign) => $this->campaigns->serialize($campaign, $stats[$campaign->id] ?? [], false))->all(),
+            collect($page->items())->map(fn (EmailCampaign $campaign) => $this->campaigns->serialize($campaign, $stats[$campaign->id] ?? [], false, $folders))->all(),
             'Email campaigns retrieved successfully.'
         );
     }
@@ -71,9 +82,11 @@ class EmailCampaignController extends Controller
         return $this->ok($this->campaigns->serialize($campaign->load('creator:id,name')), 'Email campaign updated successfully.');
     }
 
+    /** Copy a campaign as a new draft. Optional folder_id (null = no folder); default: next to the original. */
     public function duplicate(Request $request, EmailCampaign $campaign)
     {
-        $copy = $this->campaigns->duplicate($campaign, $request->user()->id);
+        $input = $request->validate(['folder_id' => ['nullable', 'integer', Rule::exists('email_campaign_folders', 'id')]]);
+        $copy = $this->campaigns->duplicate($campaign, $request->user()->id, $input['folder_id'] ?? null, $request->has('folder_id'));
 
         return $this->ok($this->campaigns->serialize($copy->load('creator:id,name')), 'Email campaign duplicated successfully.', 201);
     }
@@ -256,6 +269,8 @@ class EmailCampaignController extends Controller
             'from_name' => ['nullable', 'string', 'max:150'],
             // from_email / reply_to are fixed by the sending setup and ignored if sent.
             'template_id' => ['nullable', 'integer', Rule::exists('email_templates', 'id')],
+            // Only used when creating; use POST email/campaigns/move to change it later.
+            'folder_id' => ['nullable', 'integer', Rule::exists('email_campaign_folders', 'id')],
             'html' => ['nullable', 'string', 'max:1000000'],
             // Planned send time saved on a draft (does NOT schedule it: only POST /send does). null clears it.
             'scheduled_at' => ['nullable', 'date', 'after:now', 'before:+1 year'],

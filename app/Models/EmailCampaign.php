@@ -19,7 +19,7 @@ class EmailCampaign extends Model
     protected $table = 'email_campaigns';
 
     protected $fillable = [
-        'name', 'subject', 'preheader', 'from_name', 'from_email', 'reply_to', 'template_id',
+        'name', 'subject', 'preheader', 'from_name', 'from_email', 'reply_to', 'template_id', 'folder_id',
         'html', 'variables', 'contact_ids', 'tag_ids', 'exclude_tag_ids', 'status',
         'recipient_count', 'excluded_invalid_email_count', 'excluded_duplicate_email_count',
         'excluded_unsubscribed_count', 'excluded_suppressed_count',
@@ -50,6 +50,11 @@ class EmailCampaign extends Model
     public function events()
     {
         return $this->hasMany(EmailEvent::class, 'email_campaign_id');
+    }
+
+    public function folder()
+    {
+        return $this->belongsTo(EmailCampaignFolder::class, 'folder_id');
     }
 
     public function template()

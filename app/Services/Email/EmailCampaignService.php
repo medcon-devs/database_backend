@@ -20,6 +20,7 @@ class EmailCampaignService
         private EmailVariableService $variables,
         private EmailComposer $composer,
         private EmailTransport $transport,
+        private EmailFolderService $folderService,
     ) {}
 
     public function create(array $input, int $userId): EmailCampaign
@@ -37,6 +38,7 @@ class EmailCampaignService
             'preheader' => $input['preheader'] ?? null,
             'from_name' => ($input['from_name'] ?? null) ?: config('email_marketing.from_name'),
             'template_id' => $input['template_id'] ?? null,
+            'folder_id' => $input['folder_id'] ?? null,
             'html' => $html,
             'variables' => $this->variables->normalizeMapping($placeholders, $input['variables'] ?? []),
             'contact_ids' => $this->ids($audience['contact_ids'] ?? []),
@@ -105,7 +107,7 @@ class EmailCampaignService
     }
 
     /** Make a copy of a campaign as a new draft: same content, variables and audience, no results. */
-    public function duplicate(EmailCampaign $source, int $userId): EmailCampaign
+    public function duplicate(EmailCampaign $source, int $userId, ?int $folderId = null, bool $chooseFolder = false): EmailCampaign
     {
         return EmailCampaign::create(array_merge([
             'name' => mb_substr('Copy of '.$source->name, 0, 150),
@@ -113,6 +115,8 @@ class EmailCampaignService
             'preheader' => $source->preheader,
             'from_name' => $source->from_name ?: config('email_marketing.from_name'),
             'template_id' => $source->template_id,
+            // Copied next to the original unless a folder (or "no folder") was chosen explicitly.
+            'folder_id' => $chooseFolder ? $folderId : $source->folder_id,
             'html' => $source->html,
             'variables' => $source->variables,
             'contact_ids' => $source->contact_ids,
@@ -236,7 +240,7 @@ class EmailCampaignService
     }
 
     /** Shape expected by the frontend (EmailCampaign in src/lib/api/email.ts). */
-    public function serialize(EmailCampaign $campaign, ?array $stats = null, bool $withHtml = true): array
+    public function serialize(EmailCampaign $campaign, ?array $stats = null, bool $withHtml = true, ?\Illuminate\Support\Collection $folders = null): array
     {
         $empty = ['sent' => 0, 'delivered' => 0, 'opened' => 0, 'unique_opened' => 0, 'clicked' => 0, 'unique_clicked' => 0, 'bounced' => 0, 'complained' => 0, 'unsubscribed' => 0, 'failed' => 0];
         $stats ??= $this->stats([$campaign->id])[$campaign->id] ?? [];
@@ -251,6 +255,8 @@ class EmailCampaignService
             'from_email' => $campaign->from_email,
             'reply_to' => $campaign->reply_to,
             'template_id' => $campaign->template_id,
+            'folder_id' => $campaign->folder_id,
+            'folder_path' => $this->folderService->path($campaign->folder_id, $folders),
             'html' => $withHtml ? $campaign->html : null,
             'variables' => (object) ($campaign->variables ?? []),
             'placeholders' => $placeholders,
