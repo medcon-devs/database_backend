@@ -145,4 +145,49 @@ class EmailDomainsTest extends TestCase
         $this->api('DELETE', "domains/{$free->id}")->assertOk();
         $this->assertNull(EmailDomain::find($free->id));
     }
+
+    public function test_domain_settings_can_be_saved_and_cleared(): void
+    {
+        $domain = $this->verifiedDomain();
+        $this->api('PATCH', "domains/{$domain->id}", ['daily_limit' => 500, 'configuration_set' => 'gea-cme'])
+            ->assertOk()->assertJsonPath('data.daily_limit', 500)->assertJsonPath('data.configuration_set', 'gea-cme');
+        $this->api('PATCH', "domains/{$domain->id}", ['daily_limit' => null, 'configuration_set' => ''])
+            ->assertOk()->assertJsonPath('data.daily_limit', null)->assertJsonPath('data.configuration_set', null);
+        $this->api('PATCH', "domains/{$domain->id}", ['configuration_set' => 'bad name!'])->assertStatus(422);
+    }
+
+    public function test_a_domain_can_be_paused_and_resumed_and_paused_domains_block_api_sending_and_campaigns(): void
+    {
+        $domain = $this->verifiedDomain();
+        $this->api('POST', "domains/{$domain->id}/pause", ['reason' => 'Checking something'])->assertOk()
+            ->assertJsonPath('data.paused', true)->assertJsonPath('data.pause_reason', 'Checking something')->assertJsonPath('data.paused_automatically', false);
+        $this->assertTrue(app(\App\Services\Email\EmailDomainHealthService::class)->isSenderPaused('x@gea-cme.com'));
+
+        $this->api('POST', "domains/{$domain->id}/resume")->assertOk()->assertJsonPath('data.paused', false)->assertJsonPath('data.pause_reason', null);
+        $this->assertFalse(app(\App\Services\Email\EmailDomainHealthService::class)->isSenderPaused('x@gea-cme.com'));
+    }
+
+    public function test_health_check_pauses_a_domain_with_too_many_bounces_but_not_a_small_one(): void
+    {
+        $health = app(\App\Services\Email\EmailDomainHealthService::class);
+        $domain = $this->verifiedDomain();
+        $key = \App\Models\EmailApiKey::create(['name' => 'k', 'key_prefix' => 'mk_x', 'key_hash' => hash('sha256', uniqid())]);
+        $make = fn (int $n, bool $bounced) => collect(range(1, $n))->each(fn ($i) => \App\Models\EmailTransactionalMessage::create([
+            'api_key_id' => $key->id, 'domain_id' => $domain->id, 'from_email' => 'a@gea-cme.com', 'to_email' => "u{$i}@example.com", 'subject' => 's',
+            'status' => $bounced ? 'bounced' : 'delivered', 'sent_at' => now(), 'bounced_at' => $bounced ? now() : null,
+        ]));
+
+        $make(20, true); // 100% bounced, but under the minimum volume
+        $this->assertFalse($health->check($domain));
+
+        $make(100, false); // 120 sent, 20 bounced = 16.7%
+        $stats = $health->stats($domain);
+        $this->assertSame(120, $stats['sent']);
+        $this->assertTrue($health->check($domain->fresh()));
+
+        $domain->refresh();
+        $this->assertTrue($domain->isPaused());
+        $this->assertTrue($domain->paused_automatically);
+        $this->assertStringContainsString('Bounce rate', $domain->pause_reason);
+    }
 }

@@ -87,11 +87,20 @@ class SesEmailTransport implements EmailTransport
         if ($message->replyTo) {
             $request['ReplyToAddresses'] = [$message->replyTo];
         }
-        if ($configurationSet = config('email_marketing.configuration_set')) {
+        if ($configurationSet = $this->configurationSetFor($message->fromEmail)) {
             $request['ConfigurationSetName'] = $configurationSet;
         }
 
         return $request;
+    }
+
+    /** The sender domain's own configuration set when it has one, else the global one. */
+    private function configurationSetFor(string $fromEmail): ?string
+    {
+        $name = mb_strtolower((string) substr(strrchr($fromEmail, '@') ?: '', 1));
+        $own = $name === '' ? null : \Illuminate\Support\Facades\Cache::remember('email-domain-config-set:'.$name, 300, fn () => (string) \App\Models\EmailDomain::where('domain', $name)->value('configuration_set'));
+
+        return $own ?: (config('email_marketing.configuration_set') ?: null);
     }
 
     private function classify(AwsException $exception): EmailTransportException

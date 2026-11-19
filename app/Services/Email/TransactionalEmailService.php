@@ -41,6 +41,9 @@ class TransactionalEmailService
         $from = mb_strtolower($input['from']);
         $to = mb_strtolower($input['to']);
         $domain = $this->allowedDomain($key, $from);
+        if ($domain->isPaused()) {
+            throw new TransactionalException('DOMAIN_PAUSED', 'Sending from '.$domain->domain.' is paused: '.($domain->pause_reason ?: 'paused by an administrator.'), 423);
+        }
         $this->assertRecipient($to);
 
         [$subject, $html] = $this->render($input);
@@ -66,6 +69,12 @@ class TransactionalEmailService
                 $today = EmailTransactionalMessage::where('api_key_id', $locked->id)->where('created_at', '>=', now()->startOfDay())->count();
                 if ($today >= $locked->daily_limit) {
                     throw new TransactionalException('DAILY_LIMIT_REACHED', 'This API key reached its daily email limit.', 429, ['limit' => $locked->daily_limit]);
+                }
+
+                $domainLimit = EmailDomain::whereKey($payload['domain_id'])->value('daily_limit');
+                if ($domainLimit !== null
+                    && EmailTransactionalMessage::where('domain_id', $payload['domain_id'])->where('created_at', '>=', now()->startOfDay())->count() >= $domainLimit) {
+                    throw new TransactionalException('DOMAIN_DAILY_LIMIT_REACHED', 'This domain reached its daily email limit.', 429, ['limit' => (int) $domainLimit]);
                 }
 
                 return EmailTransactionalMessage::create($payload);

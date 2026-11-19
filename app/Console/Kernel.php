@@ -22,6 +22,10 @@ class Kernel extends ConsoleKernel
             ->everyMinute()
             ->withoutOverlapping();
 
+        $schedule->command('email:check-domain-health')
+            ->hourly()
+            ->withoutOverlapping();
+
         $schedule->command('contact-media:purge-expired')
             ->dailyAt('02:30')
             ->withoutOverlapping();

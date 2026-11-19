@@ -182,6 +182,9 @@ Route::group(['middleware' => ['auth:api', 'active.user']], function () {
     Route::get('email/domains', [EmailDomainController::class, 'index'])->middleware('permission:email.domains.view');
     Route::post('email/domains', [EmailDomainController::class, 'store'])->middleware(['permission:email.domains.manage', 'throttle:20,1,email-domain']);
     Route::post('email/domains/{domain}/refresh', [EmailDomainController::class, 'refresh'])->middleware(['permission:email.domains.manage', 'throttle:30,1,email-domain']);
+    Route::patch('email/domains/{domain}', [EmailDomainController::class, 'update'])->middleware('permission:email.domains.manage');
+    Route::post('email/domains/{domain}/pause', [EmailDomainController::class, 'pause'])->middleware('permission:email.domains.manage');
+    Route::post('email/domains/{domain}/resume', [EmailDomainController::class, 'resume'])->middleware('permission:email.domains.manage');
     Route::delete('email/domains/{domain}', [EmailDomainController::class, 'destroy'])->middleware(['permission:email.domains.manage', 'throttle:20,1,email-domain']);
     Route::get('email/api-keys', [EmailApiKeyController::class, 'index'])->middleware('permission:email.api_keys.view');
     Route::post('email/api-keys', [EmailApiKeyController::class, 'store'])->middleware(['permission:email.api_keys.manage', 'throttle:20,1,email-apikey']);

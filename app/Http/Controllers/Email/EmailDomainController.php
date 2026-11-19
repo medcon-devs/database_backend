@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Email;
 use App\Http\Controllers\Concerns\EmailApiResponses;
 use App\Http\Controllers\Controller;
 use App\Models\EmailDomain;
+use App\Services\Email\EmailDomainHealthService;
 use App\Services\Email\EmailDomainService;
 use Illuminate\Http\Request;
 
@@ -38,6 +39,33 @@ class EmailDomainController extends Controller
         return $this->ok($this->serialize($this->domains->refresh($domain)->loadCount('profiles')), 'Domain status updated.');
     }
 
+    public function update(Request $request, EmailDomain $domain)
+    {
+        $input = $request->validate([
+            'daily_limit' => 'nullable|integer|min:1|max:10000000',
+            'configuration_set' => ['nullable', 'string', 'max:64', 'regex:/^[A-Za-z0-9_-]+$/'],
+        ]);
+        $domain->update(['daily_limit' => $input['daily_limit'] ?? null, 'configuration_set' => ($input['configuration_set'] ?? null) ?: null]);
+        \Illuminate\Support\Facades\Cache::forget('email-domain-config-set:'.$domain->domain);
+
+        return $this->ok($this->serialize($domain->loadCount('profiles')), 'Domain settings saved.');
+    }
+
+    public function pause(Request $request, EmailDomain $domain, EmailDomainHealthService $health)
+    {
+        $input = $request->validate(['reason' => 'nullable|string|max:200']);
+        $health->pause($domain, ($input['reason'] ?? '') ?: 'Paused by '.$request->user()->name.'.');
+
+        return $this->ok($this->serialize($domain->loadCount('profiles')), 'Domain paused. Nothing will be sent from it until you resume it.');
+    }
+
+    public function resume(EmailDomain $domain, EmailDomainHealthService $health)
+    {
+        $health->resume($domain);
+
+        return $this->ok($this->serialize($domain->loadCount('profiles')), 'Domain resumed.');
+    }
+
     public function destroy(EmailDomain $domain)
     {
         $this->domains->remove($domain);
@@ -54,6 +82,13 @@ class EmailDomainController extends Controller
             'dkim_status' => $domain->dkim_status,
             'profiles_count' => (int) ($domain->profiles_count ?? 0),
             'dns_records' => $domain->isVerified() ? [] : $this->domains->dnsRecords($domain),
+            'daily_limit' => $domain->daily_limit,
+            'configuration_set' => $domain->configuration_set,
+            'paused' => $domain->isPaused(),
+            'paused_at' => $domain->paused_at?->toIso8601String(),
+            'pause_reason' => $domain->pause_reason,
+            'paused_automatically' => (bool) $domain->paused_automatically,
+            'health' => $domain->isVerified() ? app(EmailDomainHealthService::class)->stats($domain) : null,
             'last_checked_at' => $domain->last_checked_at?->toIso8601String(),
             'verified_at' => $domain->verified_at?->toIso8601String(),
             'created_at' => $domain->created_at?->toIso8601String(),

@@ -83,6 +83,10 @@ class EmailCampaignSender
             ->where('scheduled_at', '<=', now())
             ->orderBy('scheduled_at')
             ->each(function (EmailCampaign $campaign) use (&$started) {
+                // A paused domain keeps its scheduled campaigns waiting until it is resumed.
+                if (app(EmailDomainHealthService::class)->isSenderPaused($campaign->from_email)) {
+                    return;
+                }
                 if ($this->sendNow($campaign)) {
                     $started++;
                 }

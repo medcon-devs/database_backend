@@ -89,6 +89,15 @@ return [
         'max_attempts' => (int) env('EMAIL_TRANSACTIONAL_MAX_ATTEMPTS', 6),
     ],
 
+    // A domain is paused automatically when, over the last `days`, at least `min_sent` emails went out and
+    // the bounce or complaint rate is above the limits (Amazon reviews accounts at about 5% / 0.1%).
+    'domain_health' => [
+        'days' => (int) env('EMAIL_DOMAIN_HEALTH_DAYS', 7),
+        'min_sent' => (int) env('EMAIL_DOMAIN_HEALTH_MIN_SENT', 100),
+        'max_bounce_rate' => (float) env('EMAIL_DOMAIN_MAX_BOUNCE_RATE', 5.0),
+        'max_complaint_rate' => (float) env('EMAIL_DOMAIN_MAX_COMPLAINT_RATE', 0.1),
+    ],
+
     'test_subject_prefix' => '[TEST] ',
 
     // SNS topics allowed to post SES events to /api/webhooks/ses (comma separated ARNs).

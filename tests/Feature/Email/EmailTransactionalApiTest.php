@@ -230,4 +230,24 @@ class EmailTransactionalApiTest extends TestCase
         $this->assertSame('MessageRejected', $message->error_code);
         $this->assertNull($message->html);
     }
+
+    public function test_a_paused_domain_refuses_api_sending(): void
+    {
+        Queue::fake();
+        $this->domain->update(['paused_at' => now(), 'pause_reason' => 'High bounce rate']);
+
+        $this->send()->assertStatus(423)->assertJsonPath('code', 'DOMAIN_PAUSED');
+        Queue::assertNothingPushed();
+        $this->assertSame(0, EmailTransactionalMessage::count() - EmailTransactionalMessage::where('api_key_id', '!=', $this->apiKey->id)->count());
+    }
+
+    public function test_the_domain_daily_limit_is_enforced_across_keys(): void
+    {
+        Queue::fake();
+        $this->domain->update(['daily_limit' => 2]);
+
+        $this->send(['to' => 'a@example.com'])->assertStatus(202);
+        $this->send(['to' => 'b@example.com'])->assertStatus(202);
+        $this->send(['to' => 'c@example.com'])->assertStatus(429)->assertJsonPath('code', 'DOMAIN_DAILY_LIMIT_REACHED')->assertJsonPath('limit', 2);
+    }
 }

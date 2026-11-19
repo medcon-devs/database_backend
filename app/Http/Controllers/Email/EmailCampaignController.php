@@ -173,6 +173,10 @@ class EmailCampaignController extends Controller
             return $this->failure('EMAIL_SENDER_NOT_VERIFIED', 'The sender address must use a verified domain.', 422);
         }
 
+        if (app(\App\Services\Email\EmailDomainHealthService::class)->isSenderPaused($campaign->from_email)) {
+            return $this->failure('EMAIL_DOMAIN_PAUSED', 'Sending from this domain is paused. Resume it in Email > Domains first.', 422);
+        }
+
         $result = isset($input['scheduled_at'])
             // The app and database store naive datetimes in app.timezone (Asia/Dubai):
             // convert the incoming ISO/UTC instant to that zone, never store UTC wall time.

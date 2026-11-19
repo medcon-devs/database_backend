@@ -14,13 +14,18 @@ class EmailDomain extends Model
 
     protected $table = 'email_domains';
 
-    protected $fillable = ['domain', 'status', 'dkim_status', 'dkim_tokens', 'configuration_set', 'last_checked_at', 'verified_at', 'created_by'];
+    protected $fillable = ['domain', 'status', 'dkim_status', 'dkim_tokens', 'configuration_set', 'daily_limit', 'paused_at', 'pause_reason', 'paused_automatically', 'last_checked_at', 'verified_at', 'created_by'];
 
-    protected $casts = ['dkim_tokens' => 'array', 'last_checked_at' => 'datetime', 'verified_at' => 'datetime'];
+    protected $casts = ['dkim_tokens' => 'array', 'last_checked_at' => 'datetime', 'paused_at' => 'datetime', 'paused_automatically' => 'boolean', 'verified_at' => 'datetime'];
 
     public function profiles()
     {
         return $this->hasMany(EmailSenderProfile::class, 'domain_id');
+    }
+
+    public function isPaused(): bool
+    {
+        return $this->paused_at !== null;
     }
 
     public function isVerified(): bool
