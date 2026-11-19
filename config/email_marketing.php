@@ -74,6 +74,21 @@ return [
         'address' => env('EMAIL_FOOTER_ADDRESS'),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Transactional email API (other systems send through us with an API key)
+    |--------------------------------------------------------------------------
+    | enabled: master switch. Keep it false on developer machines.
+    | queue: a separate queue so these messages never wait behind a big campaign. The worker
+    | must listen to it FIRST: php artisan queue:work database --queue=email-priority,email,default
+    | The recipient_allowlist above also applies here.
+    */
+    'transactional' => [
+        'enabled' => filter_var(env('EMAIL_TRANSACTIONAL_ENABLED', false), FILTER_VALIDATE_BOOL),
+        'queue' => env('EMAIL_TRANSACTIONAL_QUEUE', 'email-priority'),
+        'max_attempts' => (int) env('EMAIL_TRANSACTIONAL_MAX_ATTEMPTS', 6),
+    ],
+
     'test_subject_prefix' => '[TEST] ',
 
     // SNS topics allowed to post SES events to /api/webhooks/ses (comma separated ARNs).

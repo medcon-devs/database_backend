@@ -69,6 +69,7 @@ Route::post('v1/contact-submissions', [ContactSubmissionController::class, 'stor
     ->middleware('throttle:60,1');
 // Other systems send email through this one with an API key (Authorization: Bearer mk_...).
 Route::get('v1/transactional/ping', [TransactionalController::class, 'ping'])->middleware('email.api_key');
+Route::post('v1/transactional/send', [TransactionalController::class, 'send'])->middleware('email.api_key');
 // Public email unsubscribe (Next.js page + RFC 8058 one-click button). Token-based, no auth.
 Route::get('v1/email/unsubscribe/{token}', [EmailUnsubscribeController::class, 'show'])->middleware('throttle:30,1');
 Route::post('v1/email/unsubscribe/{token}', [EmailUnsubscribeController::class, 'update'])->middleware('throttle:30,1');
