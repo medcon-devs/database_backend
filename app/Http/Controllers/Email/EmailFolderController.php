@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Email;
 
 use App\Http\Controllers\Concerns\EmailApiResponses;
 use App\Http\Controllers\Controller;
+use App\Models\EmailCampaign;
 use App\Models\EmailCampaignFolder;
 use App\Services\Email\EmailFolderService;
 use Illuminate\Http\Request;
@@ -17,7 +18,17 @@ class EmailFolderController extends Controller
 
     public function index()
     {
-        return $this->ok($this->folders->serializeAll(), 'Email folders retrieved successfully.');
+        return response()->json([
+            'data' => $this->folders->serializeAll(),
+            // Counters for the "All campaigns" and "No folder" entries of the folder tree.
+            'meta' => [
+                'total_campaigns' => EmailCampaign::count(),
+                'unfiled_campaigns' => EmailCampaign::whereNull('folder_id')->count(),
+            ],
+            'status_code' => 200,
+            'message' => 'Email folders retrieved successfully.',
+            'status' => true,
+        ]);
     }
 
     public function store(Request $request)

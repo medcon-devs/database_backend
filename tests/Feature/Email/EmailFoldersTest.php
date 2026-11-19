@@ -68,6 +68,9 @@ class EmailFoldersTest extends TestCase
         $this->assertSame($client, $folders[$event]['parent_id']);
         $this->assertSame(1, $folders[$client]['campaigns_count']);
         $this->assertSame(3, $folders[$client]['total_campaigns_count']); // itself + sub-folder
+        $meta = $this->api('GET', 'folders')->json('meta');
+        $this->assertSame(EmailCampaign::count(), $meta['total_campaigns']);
+        $this->assertSame(EmailCampaign::whereNull('folder_id')->count(), $meta['unfiled_campaigns']);
         $this->assertSame(2, $folders[$event]['total_campaigns_count']);
     }
 
