@@ -23,7 +23,9 @@ use App\Http\Controllers\WhatsAppController;
 use App\Http\Controllers\WhatsAppConversationController;
 use App\Http\Controllers\WhatsAppWebhookController;
 use App\Http\Controllers\Email\EmailCampaignController;
+use App\Http\Controllers\Email\EmailApiKeyController;
 use App\Http\Controllers\Email\EmailDomainController;
+use App\Http\Controllers\Email\TransactionalController;
 use App\Http\Controllers\Email\EmailFolderController;
 use App\Http\Controllers\Email\EmailSenderProfileController;
 use App\Http\Controllers\Email\EmailReportController;
@@ -65,6 +67,8 @@ Route::post('v1/whatsapp/consents', [WhatsAppConsentController::class, 'store'])
     ->middleware('throttle:60,1');
 Route::post('v1/contact-submissions', [ContactSubmissionController::class, 'store'])
     ->middleware('throttle:60,1');
+// Other systems send email through this one with an API key (Authorization: Bearer mk_...).
+Route::get('v1/transactional/ping', [TransactionalController::class, 'ping'])->middleware('email.api_key');
 // Public email unsubscribe (Next.js page + RFC 8058 one-click button). Token-based, no auth.
 Route::get('v1/email/unsubscribe/{token}', [EmailUnsubscribeController::class, 'show'])->middleware('throttle:30,1');
 Route::post('v1/email/unsubscribe/{token}', [EmailUnsubscribeController::class, 'update'])->middleware('throttle:30,1');
@@ -176,6 +180,11 @@ Route::group(['middleware' => ['auth:api', 'active.user']], function () {
     Route::post('email/domains', [EmailDomainController::class, 'store'])->middleware(['permission:email.domains.manage', 'throttle:20,1,email-domain']);
     Route::post('email/domains/{domain}/refresh', [EmailDomainController::class, 'refresh'])->middleware(['permission:email.domains.manage', 'throttle:30,1,email-domain']);
     Route::delete('email/domains/{domain}', [EmailDomainController::class, 'destroy'])->middleware(['permission:email.domains.manage', 'throttle:20,1,email-domain']);
+    Route::get('email/api-keys', [EmailApiKeyController::class, 'index'])->middleware('permission:email.api_keys.view');
+    Route::post('email/api-keys', [EmailApiKeyController::class, 'store'])->middleware(['permission:email.api_keys.manage', 'throttle:20,1,email-apikey']);
+    Route::patch('email/api-keys/{apiKey}', [EmailApiKeyController::class, 'update'])->middleware('permission:email.api_keys.manage');
+    Route::post('email/api-keys/{apiKey}/revoke', [EmailApiKeyController::class, 'revoke'])->middleware('permission:email.api_keys.manage');
+    Route::delete('email/api-keys/{apiKey}', [EmailApiKeyController::class, 'destroy'])->middleware('permission:email.api_keys.manage');
     Route::get('email/sender-profiles', [EmailSenderProfileController::class, 'index'])->middleware('permission:email.domains.view,email.campaigns.create,email.campaigns.edit,email.campaigns.view');
     Route::post('email/sender-profiles', [EmailSenderProfileController::class, 'store'])->middleware('permission:email.domains.manage');
     Route::patch('email/sender-profiles/{profile}', [EmailSenderProfileController::class, 'update'])->middleware('permission:email.domains.manage');

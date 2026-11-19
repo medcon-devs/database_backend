@@ -96,6 +96,10 @@ return [
                 'email.domains.view' => 'View sending domains and sender profiles',
                 'email.domains.manage' => 'Add sending domains and manage sender profiles',
             ]],
+            'api_keys' => ['label' => 'API keys', 'permissions' => [
+                'email.api_keys.view' => 'View API keys used by other systems to send email',
+                'email.api_keys.manage' => 'Create, edit and revoke API keys',
+            ]],
         ]],
         'activity' => ['label' => 'Activity', 'permissions' => [
             'activity.view_own' => 'View own activity',
