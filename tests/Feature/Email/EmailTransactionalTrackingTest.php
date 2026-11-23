@@ -137,4 +137,13 @@ class EmailTransactionalTrackingTest extends TestCase
         $user = User::factory()->create(['access_type' => 'R']);
         $this->actingAs($user, 'api')->getJson('/api/email/messages')->assertForbidden();
     }
+
+    public function test_a_bounce_of_a_cc_address_does_not_mark_the_main_message_bounced(): void
+    {
+        $message = $this->message(['cc' => ['boss@example.com']]);
+        $this->process($this->event($message, 'Bounce', ['bounce' => ['bounceType' => 'Permanent', 'bouncedRecipients' => [['emailAddress' => 'boss@example.com']]]]));
+
+        $this->assertSame('sent', $message->fresh()->status);
+        $this->assertTrue(EmailSuppression::where('email', 'boss@example.com')->exists()); // still protected from now on
+    }
 }

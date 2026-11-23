@@ -39,6 +39,14 @@ class TransactionalController extends Controller
         $input = $request->validate([
             'from' => ['required', 'string', 'email:rfc', 'max:190'],
             'to' => ['required', 'string', 'email:rfc', 'max:190'],
+            'cc' => ['nullable', 'array', 'max:'.config('email_marketing.transactional.max_cc')],
+            'cc.*' => ['required', 'string', 'email:rfc', 'max:190'],
+            'bcc' => ['nullable', 'array', 'max:'.config('email_marketing.transactional.max_cc')],
+            'bcc.*' => ['required', 'string', 'email:rfc', 'max:190'],
+            'attachments' => ['nullable', 'array', 'max:'.config('email_marketing.transactional.max_attachments')],
+            'attachments.*.filename' => ['required', 'string', 'max:150'],
+            'attachments.*.content' => ['required', 'string'], // base64
+            'attachments.*.content_type' => ['nullable', 'string', 'max:100', 'regex:/^[\w.+-]+\/[\w.+-]+$/'],
             'from_name' => ['nullable', 'string', 'max:150'],
             'reply_to' => ['nullable', 'string', 'email:rfc', 'max:190'],
             'template_id' => ['nullable', 'integer'],
@@ -67,12 +75,12 @@ class TransactionalController extends Controller
         }
 
         try {
-            [$message, $duplicate] = $service->submit($request->attributes->get('email_api_key'), $input, $idempotencyKey);
+            [$message, $duplicate, $dropped] = $service->submit($request->attributes->get('email_api_key'), $input, $idempotencyKey);
         } catch (TransactionalException $exception) {
             return $this->failure($exception->errorCode, $exception->getMessage(), $exception->status, $exception->extra);
         }
 
-        return $this->ok($this->describe($message) + ['duplicate' => $duplicate], $duplicate ? 'This request was already accepted.' : 'Email accepted for sending.', $duplicate ? 200 : 202);
+        return $this->ok($this->describe($message) + ['duplicate' => $duplicate] + ($dropped ? ['dropped_recipients' => $dropped] : []), $duplicate ? 'This request was already accepted.' : 'Email accepted for sending.', $duplicate ? 200 : 202);
     }
 
     /** A system may only read messages sent with its own key. */

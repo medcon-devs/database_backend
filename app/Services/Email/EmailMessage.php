@@ -21,5 +21,9 @@ final class EmailMessage
         public readonly array $headers = [],
         public readonly array $tags = [],
         public readonly array $mergeValues = [],
+        public readonly array $cc = [],
+        public readonly array $bcc = [],
+        /** @var list<array{name: string, type: string, content: string}> raw file bytes */
+        public readonly array $attachments = [],
     ) {}
 }

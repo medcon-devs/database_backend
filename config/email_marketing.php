@@ -87,6 +87,10 @@ return [
         'enabled' => filter_var(env('EMAIL_TRANSACTIONAL_ENABLED', false), FILTER_VALIDATE_BOOL),
         'queue' => env('EMAIL_TRANSACTIONAL_QUEUE', 'email-priority'),
         'max_attempts' => (int) env('EMAIL_TRANSACTIONAL_MAX_ATTEMPTS', 6),
+        'max_cc' => 10,
+        'max_attachments' => 10,
+        // Total size of all files of one email (decoded). Amazon allows 40 MB for the whole message.
+        'attachment_max_bytes' => (int) env('EMAIL_TRANSACTIONAL_ATTACHMENT_MAX_MB', 10) * 1024 * 1024,
     ],
 
     // A domain is paused automatically when, over the last `days`, at least `min_sent` emails went out and

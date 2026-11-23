@@ -20,7 +20,7 @@ class EmailTransactionalMessage extends Model
 
     protected $hidden = ['html', 'text'];
 
-    protected $casts = ['sent_at' => 'datetime', 'delivered_at' => 'datetime', 'bounced_at' => 'datetime', 'complained_at' => 'datetime'];
+    protected $casts = ['cc' => 'array', 'bcc' => 'array', 'attachments' => 'array', 'sent_at' => 'datetime', 'delivered_at' => 'datetime', 'bounced_at' => 'datetime', 'complained_at' => 'datetime'];
 
     protected static function booted(): void
     {

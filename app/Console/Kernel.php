@@ -26,6 +26,10 @@ class Kernel extends ConsoleKernel
             ->hourly()
             ->withoutOverlapping();
 
+        $schedule->command('email:purge-transactional-attachments')
+            ->dailyAt('03:10')
+            ->withoutOverlapping();
+
         $schedule->command('contact-media:purge-expired')
             ->dailyAt('02:30')
             ->withoutOverlapping();

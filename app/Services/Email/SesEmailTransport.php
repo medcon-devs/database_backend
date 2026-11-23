@@ -84,6 +84,20 @@ class SesEmailTransport implements EmailTransport
                 ->map(fn (string $value, string $name) => ['Name' => $name, 'Value' => $this->tagValue($value)])
                 ->values()->all(),
         ];
+        if ($message->cc) {
+            $request['Destination']['CcAddresses'] = array_values($message->cc);
+        }
+        if ($message->bcc) {
+            $request['Destination']['BccAddresses'] = array_values($message->bcc);
+        }
+        if ($message->attachments) {
+            $request['Content']['Simple']['Attachments'] = array_map(fn (array $file) => [
+                'FileName' => $file['name'],
+                'ContentType' => $file['type'],
+                'ContentDisposition' => 'ATTACHMENT',
+                'RawContent' => $file['content'], // the SDK base64-encodes blobs itself
+            ], $message->attachments);
+        }
         if ($message->replyTo) {
             $request['ReplyToAddresses'] = [$message->replyTo];
         }

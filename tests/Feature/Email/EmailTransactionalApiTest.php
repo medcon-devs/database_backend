@@ -250,4 +250,63 @@ class EmailTransactionalApiTest extends TestCase
         $this->send(['to' => 'b@example.com'])->assertStatus(202);
         $this->send(['to' => 'c@example.com'])->assertStatus(429)->assertJsonPath('code', 'DOMAIN_DAILY_LIMIT_REACHED')->assertJsonPath('limit', 2);
     }
+
+    public function test_cc_and_bcc_are_sent_in_the_same_email_and_bounced_addresses_are_skipped(): void
+    {
+        config(['queue.default' => 'sync']);
+        EmailSuppression::create(['email' => 'old@example.com', 'reason' => 'bounce']);
+
+        $response = $this->send(['cc' => ['Boss@Example.com', 'old@example.com', 'doctor@example.com'], 'bcc' => ['audit@example.com']])
+            ->assertStatus(202)->assertJsonPath('data.dropped_recipients', ['old@example.com']);
+
+        $this->assertCount(1, $this->sent);
+        $this->assertSame(['boss@example.com'], $this->sent[0]->cc); // duplicate of "to" and the bounced address are gone
+        $this->assertSame(['audit@example.com'], $this->sent[0]->bcc);
+        $this->assertSame('sent', EmailTransactionalMessage::where('public_id', $response->json('data.id'))->value('status'));
+    }
+
+    public function test_attachments_are_stored_until_sent_then_deleted(): void
+    {
+        Queue::fake();
+        $pdf = "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF";
+        $id = $this->send(['attachments' => [['filename' => 'invoice 12.pdf', 'content' => base64_encode($pdf)]]])->assertStatus(202)->json('data.id');
+
+        $message = EmailTransactionalMessage::where('public_id', $id)->firstOrFail();
+        $this->assertSame('invoice 12.pdf', $message->attachments[0]['name']);
+        $this->assertSame('application/pdf', $message->attachments[0]['type']);
+        \Illuminate\Support\Facades\Storage::disk('local')->assertExists($message->attachments[0]['path']);
+
+        config(['queue.default' => 'sync']);
+        app(TransactionalEmailService::class)->deliver($message->fresh());
+
+        $this->assertSame($pdf, $this->sent[0]->attachments[0]['content']);
+        $this->assertSame('invoice 12.pdf', $this->sent[0]->attachments[0]['name']);
+        \Illuminate\Support\Facades\Storage::disk('local')->assertMissing($message->attachments[0]['path']);
+        $this->assertNull($message->fresh()->attachments);
+    }
+
+    public function test_bad_attachments_are_rejected(): void
+    {
+        Queue::fake();
+        $this->send(['attachments' => [['filename' => 'a.pdf', 'content' => '***not base64***']]])->assertStatus(422)->assertJsonPath('code', 'INVALID_ATTACHMENT');
+        $this->send(['attachments' => [['filename' => 'virus.exe', 'content' => base64_encode('x')]]])->assertStatus(422)->assertJsonPath('code', 'ATTACHMENT_TYPE_NOT_ALLOWED');
+
+        config(['email_marketing.transactional.attachment_max_bytes' => 10]);
+        $this->send(['attachments' => [['filename' => 'big.txt', 'content' => base64_encode(str_repeat('a', 50))]]])->assertStatus(422)->assertJsonPath('code', 'ATTACHMENTS_TOO_LARGE');
+        Queue::assertNothingPushed();
+    }
+
+    public function test_a_failed_message_also_deletes_its_attachment_files(): void
+    {
+        Queue::fake();
+        $this->failWith = new EmailTransportException('Bad address', EmailTransportException::KIND_RECIPIENT, 'MessageRejected');
+        $id = $this->send(['attachments' => [['filename' => 'a.txt', 'content' => base64_encode('hello')]]])->assertStatus(202)->json('data.id');
+        $message = EmailTransactionalMessage::where('public_id', $id)->firstOrFail();
+        $path = $message->attachments[0]['path'];
+
+        app(TransactionalEmailService::class)->deliver($message);
+
+        $this->assertSame('failed', $message->fresh()->status);
+        \Illuminate\Support\Facades\Storage::disk('local')->assertMissing($path);
+    }
 }

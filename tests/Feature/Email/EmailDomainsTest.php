@@ -46,15 +46,15 @@ class EmailDomainsTest extends TestCase
 
     public function test_adding_a_domain_returns_the_dns_records_and_starts_pending(): void
     {
-        $this->ses->shouldReceive('createEmailIdentity')->once()->with(['EmailIdentity' => 'medcon.ae'])->andReturn($this->identity(false, 'PENDING'));
+        $this->ses->shouldReceive('createEmailIdentity')->once()->with(['EmailIdentity' => 'phase-test.example'])->andReturn($this->identity(false, 'PENDING'));
         $this->ses->shouldReceive('getEmailIdentity')->once()->andReturn($this->identity(false, 'PENDING'));
 
-        $response = $this->api('POST', 'domains', ['domain' => ' Medcon.AE '])->assertCreated();
+        $response = $this->api('POST', 'domains', ['domain' => ' Phase-Test.EXAMPLE '])->assertCreated();
 
-        $response->assertJsonPath('data.domain', 'medcon.ae')->assertJsonPath('data.status', 'pending');
+        $response->assertJsonPath('data.domain', 'phase-test.example')->assertJsonPath('data.status', 'pending');
         $records = $response->json('data.dns_records');
         $this->assertCount(4, $records); // 3 DKIM CNAMEs + DMARC
-        $this->assertSame('aaa._domainkey.medcon.ae', $records[0]['name']);
+        $this->assertSame('aaa._domainkey.phase-test.example', $records[0]['name']);
         $this->assertSame('aaa.dkim.amazonses.com', $records[0]['value']);
     }
 
@@ -70,8 +70,8 @@ class EmailDomainsTest extends TestCase
 
     public function test_invalid_and_duplicate_domains_are_rejected(): void
     {
-        $this->api('POST', 'domains', ['domain' => 'https://medcon.ae'])->assertStatus(422);
-        $this->api('POST', 'domains', ['domain' => 'user@medcon.ae'])->assertStatus(422);
+        $this->api('POST', 'domains', ['domain' => 'https://phase-test.example'])->assertStatus(422);
+        $this->api('POST', 'domains', ['domain' => 'user@phase-test.example'])->assertStatus(422);
         $this->api('POST', 'domains', ['domain' => 'medcon-me.com'])->assertStatus(422); // already seeded
     }
 

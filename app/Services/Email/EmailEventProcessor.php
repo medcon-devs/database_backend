@@ -124,14 +124,15 @@ class EmailEventProcessor
         $updates = match ($type) {
             'delivery' => ['delivered_at' => $message->delivered_at ?? $at]
                 + (in_array($message->status, [...$final, EmailTransactionalMessage::STATUS_DELIVERED], true) ? [] : ['status' => EmailTransactionalMessage::STATUS_DELIVERED]),
-            'bounce' => ($event['bounce']['bounceType'] ?? '') === 'Permanent' && $message->status !== EmailTransactionalMessage::STATUS_COMPLAINED
+            'bounce' => ($event['bounce']['bounceType'] ?? '') === 'Permanent' && $this->concerns($message, $event['bounce']['bouncedRecipients'] ?? []) && $message->status !== EmailTransactionalMessage::STATUS_COMPLAINED
                 ? [
                     'status' => EmailTransactionalMessage::STATUS_BOUNCED,
                     'bounced_at' => $message->bounced_at ?? $at,
                     'bounce_type' => mb_substr('Permanent'.(isset($event['bounce']['bounceSubType']) ? '/'.$event['bounce']['bounceSubType'] : ''), 0, 40),
                     'error' => mb_substr((string) ($event['bounce']['bouncedRecipients'][0]['diagnosticCode'] ?? 'Permanent bounce'), 0, 2000),
                 ] : [],
-            'complaint' => ['status' => EmailTransactionalMessage::STATUS_COMPLAINED, 'complained_at' => $message->complained_at ?? $at],
+            'complaint' => $this->concerns($message, $event['complaint']['complainedRecipients'] ?? [])
+                ? ['status' => EmailTransactionalMessage::STATUS_COMPLAINED, 'complained_at' => $message->complained_at ?? $at] : [],
             'reject', 'rendering_failure' => in_array($message->status, $final, true) ? [] : [
                 'status' => EmailTransactionalMessage::STATUS_FAILED,
                 'error_code' => 'SES_'.strtoupper($type),
@@ -142,6 +143,14 @@ class EmailEventProcessor
         if ($updates !== []) {
             $message->update($updates);
         }
+    }
+
+    /** A bounce/complaint about a cc/bcc address does not change the status of the main recipient. */
+    private function concerns(EmailTransactionalMessage $message, array $recipients): bool
+    {
+        $addresses = collect($recipients)->pluck('emailAddress')->filter()->map(fn ($email) => mb_strtolower($this->bareAddress($email)));
+
+        return $addresses->isEmpty() || $addresses->contains(mb_strtolower($message->to_email));
     }
 
     private function occurredAt(string $type, array $event): Carbon

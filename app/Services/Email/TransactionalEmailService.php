@@ -11,6 +11,7 @@ use App\Models\EmailTemplate;
 use App\Models\EmailTransactionalMessage;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 /** Accepts one email from another system, queues it, and later hands it to the transport. */
 class TransactionalEmailService
@@ -24,7 +25,7 @@ class TransactionalEmailService
      * Validates, stores and queues a message.
      *
      * @param  array<string, mixed>  $input  already validated request fields
-     * @return array{0: EmailTransactionalMessage, 1: bool}  the message and whether it already existed (idempotent replay)
+     * @return array{0: EmailTransactionalMessage, 1: bool, 2: list<string>}  the message, whether it already existed (idempotent replay), and cc/bcc addresses that were skipped because they bounced or complained before
      *
      * @throws TransactionalException
      */
@@ -35,7 +36,7 @@ class TransactionalEmailService
         }
 
         if ($idempotencyKey !== null && ($existing = $this->existing($key, $idempotencyKey))) {
-            return [$existing, true];
+            return [$existing, true, []];
         }
 
         $from = mb_strtolower($input['from']);
@@ -45,6 +46,8 @@ class TransactionalEmailService
             throw new TransactionalException('DOMAIN_PAUSED', 'Sending from '.$domain->domain.' is paused: '.($domain->pause_reason ?: 'paused by an administrator.'), 423);
         }
         $this->assertRecipient($to);
+        [$cc, $bcc, $dropped] = $this->extraRecipients($input, $to);
+        $files = $this->decodeAttachments($input['attachments'] ?? []);
 
         [$subject, $html] = $this->render($input);
         $payload = [
@@ -54,6 +57,8 @@ class TransactionalEmailService
             'from_email' => $from,
             'reply_to' => $input['reply_to'] ?? null,
             'to_email' => $to,
+            'cc' => $cc ?: null,
+            'bcc' => $bcc ?: null,
             'subject' => $subject,
             'html' => $html,
             'text' => ($input['text'] ?? null) ?: $this->composer->toText($html),
@@ -63,7 +68,7 @@ class TransactionalEmailService
         ];
 
         try {
-            $message = DB::transaction(function () use ($key, $payload) {
+            $message = DB::transaction(function () use ($key, $payload, $files) {
                 // Lock the key so two parallel requests cannot both slip under the daily limit.
                 $locked = EmailApiKey::lockForUpdate()->findOrFail($key->id);
                 $today = EmailTransactionalMessage::where('api_key_id', $locked->id)->where('created_at', '>=', now()->startOfDay())->count();
@@ -77,19 +82,25 @@ class TransactionalEmailService
                     throw new TransactionalException('DOMAIN_DAILY_LIMIT_REACHED', 'This domain reached its daily email limit.', 429, ['limit' => (int) $domainLimit]);
                 }
 
-                return EmailTransactionalMessage::create($payload);
+                $created = EmailTransactionalMessage::create($payload);
+                if ($files) {
+                    $created->update(['attachments' => $this->storeAttachments($created, $files)]);
+                }
+
+                return $created;
             });
         } catch (QueryException $exception) {
+            Storage::disk('local')->deleteDirectory('transactional/'.($payload['public_id'] ?? '_'));
             // Two identical requests raced on the same idempotency key: return the winner.
             if ($idempotencyKey !== null && ($existing = $this->existing($key, $idempotencyKey))) {
-                return [$existing, true];
+                return [$existing, true, []];
             }
             throw $exception;
         }
 
         SendTransactionalEmail::dispatch($message->id)->onQueue(config('email_marketing.transactional.queue'));
 
-        return [$message, false];
+        return [$message, false, $dropped];
     }
 
     /**
@@ -103,6 +114,17 @@ class TransactionalEmailService
         }
         $message->increment('attempts');
 
+        $files = [];
+        foreach ($message->attachments ?? [] as $file) {
+            $content = Storage::disk('local')->get($file['path']);
+            if ($content === null) {
+                $this->markFailed($message, 'ATTACHMENT_MISSING', 'An attachment file is no longer available on the server.');
+
+                return;
+            }
+            $files[] = ['name' => $file['name'], 'type' => $file['type'], 'content' => $content];
+        }
+
         try {
             $providerId = $this->transport->send(new EmailMessage(
                 fromName: (string) $message->from_name,
@@ -114,6 +136,9 @@ class TransactionalEmailService
                 text: (string) $message->text,
                 headers: [],
                 tags: ['transactional_id' => $message->public_id],
+                cc: $message->cc ?? [],
+                bcc: $message->bcc ?? [],
+                attachments: $files,
             ));
         } catch (EmailTransportException $exception) {
             if ($exception->isRetryable() || $exception->kind === EmailTransportException::KIND_QUOTA) {
@@ -134,7 +159,9 @@ class TransactionalEmailService
             // Erase the body once it is out of our hands.
             'html' => null,
             'text' => null,
+            'attachments' => null,
         ]);
+        $this->deleteFiles($message);
     }
 
     public function markFailed(EmailTransactionalMessage $message, ?string $code, string $error): void
@@ -145,7 +172,88 @@ class TransactionalEmailService
             'error' => mb_substr($error, 0, 1000),
             'html' => null,
             'text' => null,
+            'attachments' => null,
         ]);
+        $this->deleteFiles($message);
+    }
+
+    private function deleteFiles(EmailTransactionalMessage $message): void
+    {
+        Storage::disk('local')->deleteDirectory('transactional/'.$message->public_id);
+    }
+
+    /**
+     * cc/bcc: lowercase, no duplicates, never the main recipient. Addresses that bounced or complained
+     * before are skipped (and reported) instead of failing the whole email.
+     *
+     * @return array{0: list<string>, 1: list<string>, 2: list<string>} cc, bcc, skipped
+     */
+    private function extraRecipients(array $input, string $to): array
+    {
+        $seen = [$to => true];
+        $dropped = [];
+        $clean = function (array $list) use (&$seen, &$dropped) {
+            $out = [];
+            foreach ($list as $address) {
+                $address = mb_strtolower(trim((string) $address));
+                if ($address === '' || isset($seen[$address])) {
+                    continue;
+                }
+                $seen[$address] = true;
+                $this->assertAllowed($address);
+                if (EmailSuppression::where('email', $address)->whereIn('reason', self::BLOCKING_REASONS)->exists()) {
+                    $dropped[] = $address;
+
+                    continue;
+                }
+                $out[] = $address;
+            }
+
+            return $out;
+        };
+
+        return [$clean($input['cc'] ?? []), $clean($input['bcc'] ?? []), $dropped];
+    }
+
+    /**
+     * @param  list<array{filename: string, content: string, content_type?: ?string}>  $attachments
+     * @return list<array{name: string, type: string, content: string}>
+     */
+    private function decodeAttachments(array $attachments): array
+    {
+        $files = [];
+        $total = 0;
+        foreach ($attachments as $index => $attachment) {
+            $name = preg_replace('/[\x00-\x1F\x7F\/\\:*?"<>|]+/u', '_', trim((string) $attachment['filename'])) ?: 'file';
+            if (preg_match('/\.(exe|bat|cmd|com|scr|msi|jar|js|vbs|ps1|dll|lnk|sh|apk|dmg)$/i', $name)) {
+                throw new TransactionalException('ATTACHMENT_TYPE_NOT_ALLOWED', "Files of this type cannot be sent: {$name}.", 422);
+            }
+            $content = base64_decode((string) preg_replace('/\s+/', '', (string) $attachment['content']), true);
+            if ($content === false || $content === '') {
+                throw new TransactionalException('INVALID_ATTACHMENT', 'Attachment '.($index + 1).' ('.$name.') is empty or is not valid base64.', 422);
+            }
+            $total += strlen($content);
+            if ($total > (int) config('email_marketing.transactional.attachment_max_bytes')) {
+                throw new TransactionalException('ATTACHMENTS_TOO_LARGE', 'The attachments are larger than '.round(config('email_marketing.transactional.attachment_max_bytes') / 1048576).' MB in total.', 422);
+            }
+            $type = $attachment['content_type'] ?? null;
+            $files[] = ['name' => mb_substr($name, 0, 150), 'type' => $type ?: ((new \finfo(FILEINFO_MIME_TYPE))->buffer($content) ?: 'application/octet-stream'), 'content' => $content];
+        }
+
+        return $files;
+    }
+
+    /** Keeps the files on disk until the email is sent (the queue may retry for hours). */
+    private function storeAttachments(EmailTransactionalMessage $message, array $files): array
+    {
+        $meta = [];
+        foreach ($files as $index => $file) {
+            $path = 'transactional/'.$message->public_id.'/'.$index;
+            Storage::disk('local')->put($path, $file['content']);
+            $meta[] = ['name' => $file['name'], 'type' => $file['type'], 'size' => strlen($file['content']), 'path' => $path];
+        }
+
+        return $meta;
     }
 
     private function existing(EmailApiKey $key, string $idempotencyKey): ?EmailTransactionalMessage
@@ -167,6 +275,14 @@ class TransactionalEmailService
 
     private function assertRecipient(string $to): void
     {
+        $this->assertAllowed($to);
+        if (EmailSuppression::where('email', $to)->whereIn('reason', self::BLOCKING_REASONS)->exists()) {
+            throw new TransactionalException('RECIPIENT_SUPPRESSED', 'This address bounced or complained before, so it is blocked.', 422);
+        }
+    }
+
+    private function assertAllowed(string $to): void
+    {
         $allowlist = config('email_marketing.recipient_allowlist', []);
         if ($allowlist) {
             $domain = '@'.substr(strrchr($to, '@') ?: '', 1);
@@ -177,9 +293,6 @@ class TransactionalEmailService
             if (! $ok) {
                 throw new TransactionalException('RECIPIENT_NOT_ALLOWED', 'This server only sends to approved test recipients right now.', 422);
             }
-        }
-        if (EmailSuppression::where('email', $to)->whereIn('reason', self::BLOCKING_REASONS)->exists()) {
-            throw new TransactionalException('RECIPIENT_SUPPRESSED', 'This address bounced or complained before, so it is blocked.', 422);
         }
     }
 

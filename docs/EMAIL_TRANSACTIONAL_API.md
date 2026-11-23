@@ -34,6 +34,17 @@ Content-Type: application/json
   "reference": "order-1042"            // optional: your own id, for your records
 }
 ```
+Optional extras:
+```
+"cc":  ["boss@example.com"],                       // up to 10, same email (everyone sees the cc list)
+"bcc": ["audit@example.com"],                      // up to 10, hidden
+"attachments": [ { "filename": "invoice.pdf", "content": "<base64>", "content_type": "application/pdf" } ]  // up to 10 files, 10 MB in total
+```
+- cc/bcc addresses that bounced or complained before are skipped (listed in `data.dropped_recipients`); only the main `to` address blocks the email.
+- Attachments are base64 in the JSON. Base64 adds ~33%: keep the request body under your server limits (`post_max_size`, nginx `client_max_body_size`).
+  Executables (`.exe .bat .js .vbs ...`) are refused. Files are kept on the server only until the email is sent, then deleted.
+- Errors: `INVALID_ATTACHMENT`, `ATTACHMENT_TYPE_NOT_ALLOWED`, `ATTACHMENTS_TOO_LARGE` (422).
+
 Instead of `subject` + `html` you can send `"template_id": 12` (a template from Medcon → Templates).
 Every `{{variable}}` used must be present in `variables`; values are HTML-escaped.
 
@@ -70,10 +81,21 @@ $response = Http::withToken(env('MEDCON_MAIL_KEY'))
     ]);
 ```
 
+## AWS permission needed to add domains (operators, once)
+The IAM user whose keys are in the server `.env` must be allowed to manage identities, otherwise **Add domain** shows
+"not authorized to perform: ses:CreateEmailIdentity". Attach an inline policy (IAM → Users → the user → Add permissions):
+```json
+{ "Version": "2012-10-17", "Statement": [{ "Sid": "ManageSendingDomains", "Effect": "Allow",
+  "Action": ["ses:CreateEmailIdentity", "ses:GetEmailIdentity", "ses:DeleteEmailIdentity", "ses:ListEmailIdentities"],
+  "Resource": "arn:aws:ses:*:*:identity/*" }] }
+```
+The same help (with a copy button) appears in the Add domain dialog when this error happens.
+
 ## Server setup (operators)
 - `EMAIL_TRANSACTIONAL_ENABLED=true` in the server `.env` (default is **false**).
 - The queue worker must also listen to the priority queue, **first**:
   `php artisan queue:work database --queue=email-priority,email,default`
+- Attachments need disk space in `storage/app/transactional` while waiting in the queue (cleaned automatically; limit `EMAIL_TRANSACTIONAL_ATTACHMENT_MAX_MB`, default 10).
 - Message log: Medcon → Email → **Message log** (permission `email.messages.view`; grant it to roles on production).
 - The message body is erased from the database as soon as the email is sent.
 - Domain health: `php artisan schedule:run` must run every minute (cron). It runs `email:check-domain-health` hourly, which pauses a domain when, over 7 days with at least 100 emails sent, bounces exceed 5% or complaints exceed 0.1% (`EMAIL_DOMAIN_*` in `.env`). Resume it in Email → Domains.
