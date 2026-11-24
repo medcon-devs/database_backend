@@ -2,9 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Exports\SuppliersExport;
+use App\Exports\SuppliersTemplateExport;
 use App\Models\Supplier;
+use App\Services\SupplierImportService;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Maatwebsite\Excel\Facades\Excel;
 
 /** Suppliers directory: Service, Company, Contact person, Contact no., Email, Country. Works like Contacts. */
 class SupplierController extends Controller
@@ -13,17 +17,7 @@ class SupplierController extends Controller
 
     public function index(Request $request)
     {
-        $input = $request->validate([
-            'search' => ['nullable', 'string', 'max:150'],
-            'status' => ['nullable', Rule::in(['active', 'archived'])],
-            'service' => ['nullable', 'array', 'max:50'],
-            'service.*' => ['string', 'max:255'],
-            'country' => ['nullable', 'array', 'max:50'],
-            'country.*' => ['string', 'max:255'],
-            'sort_by' => ['nullable', Rule::in(self::SORTS)],
-            'sort_direction' => ['nullable', Rule::in(['asc', 'desc'])],
-            'per_page' => ['nullable', 'integer', 'between:1,100'],
-        ]);
+        $input = $request->validate($this->listRules());
 
         $page = $this->filtered($request, $input)
             ->when(
@@ -42,6 +36,40 @@ class SupplierController extends Controller
                 'last_page' => $page->lastPage(),
             ],
         ]);
+    }
+
+    /** Excel file of the suppliers matching the current search and filters. */
+    public function export(Request $request)
+    {
+        $input = $request->validate($this->listRules());
+        $query = $this->filtered($request, $input)->orderBy('company')->orderBy('id');
+
+        return Excel::download(new SuppliersExport($query), 'suppliers-'.now()->timezone('Asia/Dubai')->format('Y-m-d').'.xlsx');
+    }
+
+    public function importTemplate()
+    {
+        return Excel::download(new SuppliersTemplateExport, 'suppliers-import-template.xlsx');
+    }
+
+    public function import(Request $request, SupplierImportService $importer)
+    {
+        $request->validate(['file' => ['required', 'file', 'max:5120', 'mimes:xlsx,xls,csv,txt']], [
+            'file.mimes' => 'Upload an Excel (.xlsx, .xls) or CSV file.',
+            'file.max' => 'The file must be 5 MB or smaller.',
+        ]);
+
+        try {
+            $result = $importer->import($request->file('file'), $request->user());
+        } catch (\InvalidArgumentException $exception) {
+            return response()->json(['message' => $exception->getMessage(), 'errors' => ['file' => [$exception->getMessage()]]], 422);
+        } catch (\Throwable $exception) {
+            report($exception);
+
+            return response()->json(['message' => 'The file could not be read. Check that it is a valid Excel or CSV file.', 'errors' => ['file' => ['The file could not be read.']]], 422);
+        }
+
+        return response()->json(['data' => $result, 'message' => "{$result['created']} supplier(s) imported, {$result['skipped']} skipped."]);
     }
 
     /** Distinct services and countries (active suppliers), for the filter menus. */
@@ -119,6 +147,21 @@ class SupplierController extends Controller
                     ->orWhere('email', 'like', $like)
                     ->orWhere('country', 'like', $like));
             });
+    }
+
+    private function listRules(): array
+    {
+        return [
+            'search' => ['nullable', 'string', 'max:150'],
+            'status' => ['nullable', Rule::in(['active', 'archived'])],
+            'service' => ['nullable', 'array', 'max:50'],
+            'service.*' => ['string', 'max:255'],
+            'country' => ['nullable', 'array', 'max:50'],
+            'country.*' => ['string', 'max:255'],
+            'sort_by' => ['nullable', Rule::in(self::SORTS)],
+            'sort_direction' => ['nullable', Rule::in(['asc', 'desc'])],
+            'per_page' => ['nullable', 'integer', 'between:1,100'],
+        ];
     }
 
     private function validated(Request $request, ?Supplier $current = null): array

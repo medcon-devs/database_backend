@@ -105,4 +105,81 @@ class SupplierTest extends TestCase
         $this->api('GET', '')->assertOk();
         $this->api('POST', '', $this->payload())->assertForbidden();
     }
+
+    private function csv(string $content): \Illuminate\Http\UploadedFile
+    {
+        return \Illuminate\Http\UploadedFile::fake()->createWithContent('suppliers.csv', $content);
+    }
+
+    public function test_import_reads_csv_with_flexible_headers_and_skips_bad_and_duplicate_rows(): void
+    {
+        $key = Str::random(6);
+        $existing = Supplier::create(['service' => 'Hotel', 'company' => "Known $key", 'country' => 'UAE', 'email' => "known-$key@example.test"]);
+        $csv = "\xEF\xBB\xBFService,Company Name,Contact Person,Phone,E-mail,Country\n"
+            ."Catering,\"Alpha $key\",Sara,+971500000001,alpha-$key@example.test,UAE\n"          // ok
+            ."Printing,Beta $key,,,,Oman\n"                                                        // ok, no optional fields
+            ."Hotel,Gamma $key,Ali,,known-$key@example.test,UAE\n"                                 // email already exists
+            ."Hotel,Known $key,Ali,,,UAE\n"                                                        // same company+service+country
+            ."Catering,Delta $key,,,not-an-email,UAE\n"                                            // invalid email
+            ."Catering,,,,,UAE\n"                                                                  // missing company
+            ."Catering,Alpha $key,Sara,,,UAE\n"                                                    // duplicate inside the file
+            .",,,,,\n";                                                                            // blank line is ignored
+
+        $response = $this->withToken($this->token)->post('/api/suppliers/import', ['file' => $this->csv($csv)], ['Accept' => 'application/json'])->assertOk();
+
+        $this->assertSame(7, $response->json('data.total_rows'));
+        $this->assertSame(2, $response->json('data.created'));
+        $this->assertSame(5, $response->json('data.skipped'));
+        $this->assertEqualsCanonicalizing([4, 5, 6, 7, 8], collect($response->json('data.errors'))->pluck('row')->all());
+        $this->assertSame('+971500000001', Supplier::where('company', "Alpha $key")->value('contact_number'));
+        $this->assertSame(1, Supplier::where('company', "Alpha $key")->count());
+        $this->assertNotNull($existing->fresh());
+    }
+
+    public function test_import_rejects_files_without_the_required_columns_and_wrong_types(): void
+    {
+        $this->withToken($this->token)->post('/api/suppliers/import', ['file' => $this->csv("Name,City\nA,B\n")], ['Accept' => 'application/json'])
+            ->assertStatus(422)->assertJsonPath('message', fn ($m) => str_contains($m, 'Missing column(s): Service, Company, Country'));
+        $this->withToken($this->token)->post('/api/suppliers/import', ['file' => \Illuminate\Http\UploadedFile::fake()->create('x.pdf', 10, 'application/pdf')], ['Accept' => 'application/json'])
+            ->assertStatus(422);
+    }
+
+    public function test_the_template_can_be_imported_back_as_xlsx(): void
+    {
+        $raw = \Maatwebsite\Excel\Facades\Excel::raw(new \App\Exports\SuppliersTemplateExport, \Maatwebsite\Excel\Excel::XLSX);
+        $file = \Illuminate\Http\UploadedFile::fake()->createWithContent('suppliers.xlsx', $raw);
+        Supplier::where('company', 'Example Catering LLC')->delete();
+
+        $this->withToken($this->token)->post('/api/suppliers/import', ['file' => $file], ['Accept' => 'application/json'])
+            ->assertOk()->assertJsonPath('data.created', 1);
+        $this->assertSame('+971 50 000 0000', Supplier::where('company', 'Example Catering LLC')->value('contact_number'));
+    }
+
+    public function test_export_uses_the_current_filters_and_the_import_columns(): void
+    {
+        \Maatwebsite\Excel\Facades\Excel::fake();
+        $key = Str::random(6);
+        Supplier::create(['service' => 'Hotel', 'company' => "Exp A $key", 'country' => 'UAE']);
+        Supplier::create(['service' => 'Printing', 'company' => "Exp B $key", 'country' => 'UAE']);
+
+        $this->api('GET', "/export?search=$key&service[]=Hotel")->assertOk();
+
+        \Maatwebsite\Excel\Facades\Excel::assertDownloaded('suppliers-'.now()->timezone('Asia/Dubai')->format('Y-m-d').'.xlsx', function (\App\Exports\SuppliersExport $export) use ($key) {
+            $rows = $export->query()->get();
+
+            return $rows->count() === 1 && $rows->first()->company === "Exp A $key"
+                && array_slice($export->headings(), 0, 6) === \App\Exports\SuppliersExport::HEADINGS;
+        });
+    }
+
+    public function test_import_and_export_need_their_permissions(): void
+    {
+        $role = \App\Models\Role::create(['name' => 'viewer-'.Str::random(6), 'label' => 'Viewer']);
+        $role->permissions()->attach(\App\Models\Permission::where('name', 'suppliers.view')->value('id'));
+        $this->token = JWTAuth::fromUser(User::factory()->create(['access_type' => 'R', 'role_id' => $role->id]));
+
+        $this->api('GET', '/export')->assertForbidden();
+        $this->api('GET', '/import-template')->assertForbidden();
+        $this->withToken($this->token)->post('/api/suppliers/import', ['file' => $this->csv("Service,Company,Country\nA,B,C\n")], ['Accept' => 'application/json'])->assertForbidden();
+    }
 }

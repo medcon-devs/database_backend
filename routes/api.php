@@ -85,6 +85,9 @@ Route::group(['middleware' => ['auth:api', 'active.user']], function () {
     Route::post('contacts', [ContactController::class, 'store'])->middleware('permission:contacts.create');
     Route::get('contacts/export', [CSVController::class, 'exportCSVDataToExcel'])->middleware('permission:contacts.export');
     Route::get('suppliers', [SupplierController::class, 'index'])->middleware('permission:suppliers.view');
+    Route::get('suppliers/export', [SupplierController::class, 'export'])->middleware(['permission:suppliers.export', 'throttle:10,1,supplier-export']);
+    Route::get('suppliers/import-template', [SupplierController::class, 'importTemplate'])->middleware('permission:suppliers.import');
+    Route::post('suppliers/import', [SupplierController::class, 'import'])->middleware(['permission:suppliers.import', 'throttle:10,1,supplier-import']);
     Route::get('suppliers/filters', [SupplierController::class, 'filters'])->middleware('permission:suppliers.view');
     Route::post('suppliers', [SupplierController::class, 'store'])->middleware('permission:suppliers.create');
     Route::get('suppliers/{supplier}', [SupplierController::class, 'show'])->middleware('permission:suppliers.view');
