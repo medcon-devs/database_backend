@@ -27,6 +27,14 @@ return [
                 'contact_notifications.receive' => 'Receive sensitive contact document download notifications',
             ]],
         ]],
+        'suppliers' => ['label' => 'Suppliers', 'permissions' => [
+            'suppliers.view' => 'View and search suppliers',
+            'suppliers.create' => 'Create suppliers',
+            'suppliers.import' => 'Import suppliers',
+            'suppliers.edit' => 'Edit supplier information',
+            'suppliers.archive' => 'Archive or reactivate suppliers',
+            'suppliers.export' => 'Export suppliers',
+        ]],
         'tags' => ['label' => 'Tags', 'permissions' => [
             'tags.view' => 'View tags and their contacts',
             'tags.manage' => 'Create, edit, and delete tags',
