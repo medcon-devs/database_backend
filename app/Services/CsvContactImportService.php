@@ -9,6 +9,9 @@ use Illuminate\Database\QueryException;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Maatwebsite\Excel\Concerns\WithCustomValueBinder;
+use Maatwebsite\Excel\Facades\Excel;
+use PhpOffice\PhpSpreadsheet\Cell\StringValueBinder;
 use Throwable;
 
 class CsvContactImportService
@@ -41,14 +44,116 @@ class CsvContactImportService
 
     public function __construct(private ReferenceDataService $referenceData) {}
 
-    public function import(UploadedFile $file, User $user): array
+    /** Contact fields a file column can be mapped to, and the column names the pipeline uses for them. */
+    public const FIELDS = [
+        'firstname' => 'FIRST NAME', 'lastname' => 'LAST NAME', 'email' => 'EMAIL',
+        'phone' => 'PHONE', 'country' => 'COUNTRY', 'speciality' => 'SPECIALITY',
+    ];
+
+    /**
+     * @param  array<string, int|null>|null  $mapping  contact field => column index chosen by the user;
+     *                                                 null keeps the strict "exact headers" rules
+     */
+    public function import(UploadedFile $file, User $user, ?array $mapping = null): array
+    {
+        [$path, $temporary] = $this->prepare($file);
+        try {
+            return $this->run($path, $user, $mapping);
+        } finally {
+            if ($temporary) {
+                @unlink($temporary);
+            }
+        }
+    }
+
+    /**
+     * What the mapping screen shows: every column of the file, a few sample values and the best guess.
+     *
+     * @return array{columns: list<array{index: int, name: string, samples: list<string>, suggested: ?string}>, total_rows: int}
+     */
+    public function preview(UploadedFile $file): array
+    {
+        [$path, $temporary] = $this->prepare($file);
+        try {
+            $handle = $this->open($path);
+            $delimiter = $this->detectDelimiter($path);
+            $converted = false;
+            $header = $this->readCsvRow($handle, $delimiter);
+            if ($header === false || $this->isBlankRow($header)) {
+                throw new CsvImportException('The file is empty.');
+            }
+            $names = [];
+            $suggested = [];
+            $reverse = array_flip(self::FIELDS);
+            foreach ($header as $index => $title) {
+                $clean = $this->normalizeCell((string) $title, 1, 'HEADER '.($index + 1), $converted);
+                $names[$index] = mb_substr($clean !== '' ? $clean : 'Column '.($index + 1), 0, 100);
+                $label = $this->normalizeHeader((string) $title, $index);
+                $field = $reverse[$label] ?? null;
+                if ($field !== null && ! in_array($field, $suggested, true)) {
+                    $suggested[$index] = $field;
+                }
+            }
+
+            $samples = array_fill(0, count($header), []);
+            $total = 0;
+            while (($row = $this->readCsvRow($handle, $delimiter)) !== false) {
+                if ($this->isBlankRow($row)) {
+                    continue;
+                }
+                $total++;
+                foreach ($header as $index => $_) {
+                    $value = trim((string) ($row[$index] ?? ''));
+                    if ($value !== '' && count($samples[$index]) < 3) {
+                        $samples[$index][] = mb_substr(mb_check_encoding($value, 'UTF-8') ? $value : (string) @iconv('Windows-1252', 'UTF-8//IGNORE', $value), 0, 60);
+                    }
+                }
+            }
+            fclose($handle);
+
+            return [
+                'columns' => collect($header)->keys()->take(60)->map(fn ($index) => [
+                    'index' => $index, 'name' => $names[$index], 'samples' => $samples[$index], 'suggested' => $suggested[$index] ?? null,
+                ])->values()->all(),
+                'total_rows' => $total,
+            ];
+        } finally {
+            if ($temporary) {
+                @unlink($temporary);
+            }
+        }
+    }
+
+    /** CSV files are read as they are; Excel files are first copied to a temporary UTF-8 CSV. @return array{0: string, 1: ?string} */
+    private function prepare(UploadedFile $file): array
     {
         $path = $file->getRealPath();
         if (! is_string($path) || $path === '') {
-            throw new CsvImportException('The uploaded CSV file could not be opened.', [], 400);
+            throw new CsvImportException('The uploaded file could not be opened.', [], 400);
+        }
+        if (! in_array(strtolower($file->getClientOriginalExtension()), ['xlsx', 'xls'], true)) {
+            return [$path, null];
         }
 
-        $format = $this->inspectFormat($path);
+        try {
+            $reader = new class extends StringValueBinder implements WithCustomValueBinder {};
+            $rows = Excel::toArray($reader, $file)[0] ?? [];
+        } catch (Throwable) {
+            throw new CsvImportException('The Excel file could not be read. Check that it is a valid .xlsx or .xls file.');
+        }
+        $temporary = tempnam(sys_get_temp_dir(), 'contacts-import-');
+        $handle = fopen($temporary, 'w');
+        foreach ($rows as $row) {
+            fputcsv($handle, array_map(fn ($cell) => (string) ($cell ?? ''), $row), ',', '"', '');
+        }
+        fclose($handle);
+
+        return [$temporary, $temporary];
+    }
+
+    private function run(string $path, User $user, ?array $mapping): array
+    {
+        $format = $this->inspectFormat($path, $mapping);
         $this->validateRows($path, $format);
 
         $currentRow = 1;
@@ -70,6 +175,9 @@ class CsvContactImportService
                     if ($existingContact === null) {
                         $writes[] = [
                             ...$contact,
+                            // The database requires both names: a file without them stores them empty.
+                            'firstname' => $contact['firstname'] ?? '',
+                            'lastname' => $contact['lastname'] ?? '',
                             'user_id' => $user->id,
                             'microsoft_tenant_id' => $user->microsoft_tenant_id,
                             'status' => 'active',
@@ -314,28 +422,40 @@ class CsvContactImportService
         }
     }
 
-    private function inspectFormat(string $path): array
+    private function detectDelimiter(string $path): string
     {
         $handle = $this->open($path);
-
         try {
             $firstLine = fgets($handle);
             if ($firstLine === false || trim($firstLine) === '') {
                 throw new CsvImportException('The CSV file is empty.');
             }
 
-            $delimiter = collect([',', ';', "\t"])
+            return collect([',', ';', "\t"])
                 ->mapWithKeys(fn (string $candidate) => [
                     $candidate => count(str_getcsv($firstLine, $candidate, '"', '')),
                 ])
                 ->sortDesc()
                 ->keys()
                 ->first();
+        } finally {
+            fclose($handle);
+        }
+    }
 
-            rewind($handle);
+    private function inspectFormat(string $path, ?array $mapping = null): array
+    {
+        $delimiter = $this->detectDelimiter($path);
+        $handle = $this->open($path);
+
+        try {
             $rawHeaders = $this->readCsvRow($handle, $delimiter);
             if ($rawHeaders === false) {
                 throw new CsvImportException('The CSV header row could not be read.');
+            }
+
+            if ($mapping !== null) {
+                return ['delimiter' => $delimiter, 'headers' => $this->mappedHeaders($mapping, count($rawHeaders))];
             }
 
             $headers = [];
@@ -370,6 +490,35 @@ class CsvContactImportService
         } finally {
             fclose($handle);
         }
+    }
+
+    /**
+     * Column position => pipeline column name, or null for a column the user chose not to import.
+     * Only the email is required here: blank values never overwrite what a contact already has.
+     *
+     * @param  array<string, mixed>  $mapping
+     * @return list<?string>
+     */
+    private function mappedHeaders(array $mapping, int $columnCount): array
+    {
+        $headers = array_fill(0, $columnCount, null);
+        foreach ($mapping as $field => $index) {
+            if ($index === null || $index === '') {
+                continue;
+            }
+            if (! isset(self::FIELDS[$field]) || ! is_int($index) || $index < 0 || $index >= $columnCount) {
+                throw new CsvImportException('The column choice is not valid. Upload the file again.');
+            }
+            if ($headers[$index] !== null) {
+                throw new CsvImportException('One column cannot be used for two fields.');
+            }
+            $headers[$index] = self::FIELDS[$field];
+        }
+        if (! in_array('EMAIL', $headers, true)) {
+            throw new CsvImportException('Choose the column that contains the email address.');
+        }
+
+        return $headers;
     }
 
     private function validateRows(string $path, array $format): void
@@ -450,6 +599,9 @@ class CsvContactImportService
         $mapped = array_fill_keys(self::ALLOWED_HEADERS, '');
 
         foreach ($headers as $index => $header) {
+            if ($header === null) {
+                continue; // a column the user chose not to import
+            }
             $mapped[$header] = $this->normalizeCell((string) ($rawRow[$index] ?? ''), $rowNumber, $header, $converted);
         }
 

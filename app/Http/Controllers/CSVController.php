@@ -37,22 +37,31 @@ class CSVController extends Controller
             ], 400);
         }
 
-        // Validate that the file is present and is a CSV file
+        // Validate that the file is present and is a CSV or Excel file
         $validator = Validator::make($request->all(), [
-            'file' => 'required|mimes:csv,txt',
+            'file' => 'required|mimes:csv,txt,xlsx,xls',
         ]);
 
         if ($validator->fails()) {
             return response()->json([
                 'data' => null,
                 'status_code' => 400,
-                'message' => 'Invalid file format. Please upload a CSV file.',
+                'message' => 'Invalid file format. Please upload a CSV or Excel file.',
                 'status' => false,
             ], 400);
         }
 
+        // "mapping" (optional): JSON {field: column index | null} chosen on the mapping screen.
+        $mapping = null;
+        if ($request->filled('mapping')) {
+            $mapping = json_decode((string) $request->input('mapping'), true);
+            if (! is_array($mapping)) {
+                return response()->json(['data' => null, 'status_code' => 422, 'message' => 'The column choice is not valid. Upload the file again.', 'status' => false], 422);
+            }
+        }
+
         try {
-            $result = $importer->import($request->file('file'), $user);
+            $result = $importer->import($request->file('file'), $user, $mapping);
         } catch (CsvImportException $exception) {
             $errors = $exception->errors();
             $message = $exception->getMessage();
@@ -121,6 +130,28 @@ class CSVController extends Controller
         ], 200, [], JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
+
+    /** Step 1 of the mapped import: the columns of the file with sample values and suggestions. */
+    public function previewUpload(Request $request, CsvContactImportService $importer)
+    {
+        $validator = Validator::make($request->all(), ['file' => 'required|mimes:csv,txt,xlsx,xls']);
+        if ($validator->fails()) {
+            return response()->json(['data' => null, 'status_code' => 400, 'message' => 'Invalid file format. Please upload a CSV or Excel file.', 'status' => false], 400);
+        }
+
+        try {
+            $preview = $importer->preview($request->file('file'));
+        } catch (CsvImportException $exception) {
+            return response()->json(['data' => null, 'status_code' => 422, 'message' => $exception->getMessage(), 'status' => false], 422);
+        }
+
+        return response()->json([
+            'data' => $preview + ['fields' => collect(CsvContactImportService::FIELDS)->map(fn ($label, $key) => [
+                'key' => $key, 'label' => ucfirst(strtolower($label)), 'required' => $key === 'email',
+            ])->values()->all()],
+            'status_code' => 200, 'message' => 'File read successfully.', 'status' => true,
+        ], 200, [], JSON_INVALID_UTF8_SUBSTITUTE);
+    }
 
     // public function queryRow(Request $request)
     // {

@@ -243,6 +243,7 @@ Route::group(['middleware' => ['auth:api', 'active.user']], function () {
 
     Route::post('ai-search', [AiSearchController::class, 'search'])
         ->middleware(['permission:contacts.view', 'throttle:30,1']);
+    Route::post('upload-csv/preview', [CSVController::class, 'previewUpload'])->middleware(['permission:contacts.import', 'throttle:20,1,contacts-import']);
     Route::post('upload-csv', [CSVController::class, 'uploadData'])->middleware('permission:contacts.import');
 
     Route::post('query-row', [CSVController::class, 'queryRow'])->middleware('permission:contacts.view');
