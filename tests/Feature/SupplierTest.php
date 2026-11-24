@@ -139,7 +139,7 @@ class SupplierTest extends TestCase
     public function test_import_rejects_files_without_the_required_columns_and_wrong_types(): void
     {
         $this->withToken($this->token)->post('/api/suppliers/import', ['file' => $this->csv("Name,City\nA,B\n")], ['Accept' => 'application/json'])
-            ->assertStatus(422)->assertJsonPath('message', fn ($m) => str_contains($m, 'Missing column(s): Service, Company, Country'));
+            ->assertStatus(422)->assertJsonPath('message', fn ($m) => str_contains($m, 'Choose a column for: Service, Company, Country'));
         $this->withToken($this->token)->post('/api/suppliers/import', ['file' => \Illuminate\Http\UploadedFile::fake()->create('x.pdf', 10, 'application/pdf')], ['Accept' => 'application/json'])
             ->assertStatus(422);
     }
@@ -181,5 +181,43 @@ class SupplierTest extends TestCase
         $this->api('GET', '/export')->assertForbidden();
         $this->api('GET', '/import-template')->assertForbidden();
         $this->withToken($this->token)->post('/api/suppliers/import', ['file' => $this->csv("Service,Company,Country\nA,B,C\n")], ['Accept' => 'application/json'])->assertForbidden();
+    }
+
+    public function test_the_preview_lists_every_column_with_samples_and_a_suggestion(): void
+    {
+        $csv = "Vendor Name,Type of work,Boss,Tel,Notes,Nation\nAcme,Hotel,Sam,+971111,keep,UAE\nBeta,Printing,,+971222,,Oman\n,,,,,\n";
+        $response = $this->withToken($this->token)->post('/api/suppliers/import/preview', ['file' => $this->csv($csv)], ['Accept' => 'application/json'])->assertOk();
+
+        $columns = $response->json('data.columns');
+        $this->assertCount(6, $columns);
+        $this->assertSame(['index' => 0, 'name' => 'Vendor Name', 'samples' => ['Acme', 'Beta'], 'suggested' => null], $columns[0]);
+        $this->assertSame(['+971111', '+971222'], $columns[3]['samples']);
+        $this->assertSame(2, $response->json('data.total_rows'));
+        $this->assertSame(['service', 'company', 'contact_person', 'contact_number', 'email', 'country'], collect($response->json('data.fields'))->pluck('key')->all());
+    }
+
+    public function test_import_uses_the_column_mapping_chosen_by_the_user(): void
+    {
+        $key = Str::random(6);
+        $csv = "Vendor Name,Type of work,Boss,Tel,Notes,Nation\nAcme $key,Hotel,Sam,+971111,keep,UAE\nBeta $key,Printing,,+971222,,Oman\n";
+        $mapping = ['company' => 0, 'service' => 1, 'contact_person' => 2, 'contact_number' => 3, 'email' => null, 'country' => 5];
+
+        $this->withToken($this->token)->post('/api/suppliers/import', ['file' => $this->csv($csv), 'mapping' => json_encode($mapping)], ['Accept' => 'application/json'])
+            ->assertOk()->assertJsonPath('data.created', 2);
+
+        $acme = Supplier::where('company', "Acme $key")->firstOrFail();
+        $this->assertSame(['Hotel', 'Sam', '+971111', 'UAE'], [$acme->service, $acme->contact_person, $acme->contact_number, $acme->country]);
+    }
+
+    public function test_an_invalid_or_incomplete_mapping_is_rejected(): void
+    {
+        $csv = "A,B,C\n1,2,3\n";
+        $post = fn (array $mapping) => $this->withToken($this->token)->post('/api/suppliers/import', ['file' => $this->csv($csv), 'mapping' => json_encode($mapping)], ['Accept' => 'application/json']);
+
+        $post(['company' => 0, 'service' => 1])->assertStatus(422)->assertJsonPath('message', 'Choose a column for: Country.');
+        $post(['company' => 0, 'service' => 0, 'country' => 2])->assertStatus(422)->assertJsonPath('message', 'One column cannot be used for two fields.');
+        $post(['company' => 0, 'service' => 1, 'country' => 9])->assertStatus(422)->assertJsonPath('message', 'The column choice is not valid. Upload the file again.');
+        $post(['company' => 0, 'service' => 1, 'country' => 2, 'status' => 1])->assertStatus(422); // unknown field
+        $this->assertSame(0, Supplier::where('company', '1')->count());
     }
 }

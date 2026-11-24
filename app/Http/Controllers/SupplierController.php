@@ -52,15 +52,37 @@ class SupplierController extends Controller
         return Excel::download(new SuppliersTemplateExport, 'suppliers-import-template.xlsx');
     }
 
-    public function import(Request $request, SupplierImportService $importer)
+    /** Step 1 of the import: list the file's columns (with sample values) so the user can map them. */
+    public function importPreview(Request $request, SupplierImportService $importer)
     {
-        $request->validate(['file' => ['required', 'file', 'max:5120', 'mimes:xlsx,xls,csv,txt']], [
-            'file.mimes' => 'Upload an Excel (.xlsx, .xls) or CSV file.',
-            'file.max' => 'The file must be 5 MB or smaller.',
-        ]);
+        $this->validateUpload($request);
 
         try {
-            $result = $importer->import($request->file('file'), $request->user());
+            return response()->json(['data' => $importer->preview($request->file('file')) + ['fields' => collect(SupplierImportService::LABELS)
+                ->map(fn ($label, $key) => ['key' => $key, 'label' => $label, 'required' => in_array($key, ['service', 'company', 'country'], true)])->values()->all()]]);
+        } catch (\InvalidArgumentException $exception) {
+            return $this->fileError($exception->getMessage());
+        } catch (\Throwable $exception) {
+            report($exception);
+
+            return $this->fileError('The file could not be read. Check that it is a valid Excel or CSV file.');
+        }
+    }
+
+    public function import(Request $request, SupplierImportService $importer)
+    {
+        $this->validateUpload($request);
+        // "mapping" is a JSON object {field: column index | null} chosen on the mapping screen (optional).
+        $mapping = null;
+        if ($request->filled('mapping')) {
+            $mapping = json_decode((string) $request->input('mapping'), true);
+            if (! is_array($mapping)) {
+                return $this->fileError('The column choice is not valid. Upload the file again.');
+            }
+        }
+
+        try {
+            $result = $importer->import($request->file('file'), $request->user(), $mapping);
         } catch (\InvalidArgumentException $exception) {
             return response()->json(['message' => $exception->getMessage(), 'errors' => ['file' => [$exception->getMessage()]]], 422);
         } catch (\Throwable $exception) {
@@ -147,6 +169,19 @@ class SupplierController extends Controller
                     ->orWhere('email', 'like', $like)
                     ->orWhere('country', 'like', $like));
             });
+    }
+
+    private function validateUpload(Request $request): void
+    {
+        $request->validate(['file' => ['required', 'file', 'max:5120', 'mimes:xlsx,xls,csv,txt']], [
+            'file.mimes' => 'Upload an Excel (.xlsx, .xls) or CSV file.',
+            'file.max' => 'The file must be 5 MB or smaller.',
+        ]);
+    }
+
+    private function fileError(string $message)
+    {
+        return response()->json(['message' => $message, 'errors' => ['file' => [$message]]], 422);
     }
 
     private function listRules(): array

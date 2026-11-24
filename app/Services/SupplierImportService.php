@@ -16,6 +16,11 @@ class SupplierImportService
 {
     public const MAX_ROWS = 5000;
 
+    public const LABELS = [
+        'service' => 'Service', 'company' => 'Company', 'contact_person' => 'Contact person',
+        'contact_number' => 'Contact no.', 'email' => 'Email address', 'country' => 'Country',
+    ];
+
     private const ALIASES = [
         'service' => ['service', 'services'],
         'company' => ['company', 'companyname', 'supplier'],
@@ -30,20 +35,18 @@ class SupplierImportService
      *
      * @throws \InvalidArgumentException when the file cannot be used at all
      */
-    public function import(UploadedFile $file, User $user): array
+    public function import(UploadedFile $file, User $user, ?array $mapping = null): array
     {
-        // Read every cell as text: a CSV phone like "+971500000001" must not turn into a number.
-        $reader = new class extends StringValueBinder implements WithCustomValueBinder {};
-        $sheets = Excel::toArray($reader, $file);
-        $rows = $sheets[0] ?? [];
-        if (count($rows) < 2) {
+        [$header, $rows] = $this->read($file);
+        if (count($rows) < 1) {
             throw new \InvalidArgumentException('The file has no supplier rows.');
         }
 
-        $columns = $this->columns(array_shift($rows));
+        // The user's choice wins; without one, columns are matched by their title.
+        $columns = $mapping === null ? $this->columns($header) : $this->checkedMapping($mapping, count($header));
         $missing = array_values(array_diff(['service', 'company', 'country'], array_keys($columns)));
         if ($missing) {
-            throw new \InvalidArgumentException('Missing column(s): '.implode(', ', array_map(fn ($name) => ucfirst($name), $missing)).'. Download the template to see the expected columns.');
+            throw new \InvalidArgumentException('Choose a column for: '.implode(', ', array_map(fn ($name) => self::LABELS[$name], $missing)).'.');
         }
         if (count($rows) > self::MAX_ROWS) {
             throw new \InvalidArgumentException('The file has more than '.self::MAX_ROWS.' rows. Split it into smaller files.');
@@ -111,6 +114,84 @@ class SupplierImportService
         });
 
         return ['total_rows' => $total, 'created' => count($toInsert), 'skipped' => $skipped, 'errors' => array_slice($errors, 0, 100)];
+    }
+
+    /**
+     * What the mapping screen shows: every column of the file with a few sample values,
+     * and the field each one most likely belongs to.
+     *
+     * @return array{columns: list<array{index: int, name: string, samples: list<string>, suggested: ?string}>, total_rows: int}
+     */
+    public function preview(UploadedFile $file): array
+    {
+        [$header, $rows] = $this->read($file);
+        $suggested = array_flip($this->columns($header));
+        $columns = [];
+        foreach ($header as $index => $title) {
+            $samples = [];
+            foreach ($rows as $row) {
+                $value = $this->cell($row[$index] ?? null);
+                if ($value !== null) {
+                    $samples[] = mb_substr($value, 0, 60);
+                    if (count($samples) === 3) {
+                        break;
+                    }
+                }
+            }
+            $columns[] = [
+                'index' => $index,
+                'name' => mb_substr($this->cell($title) ?? 'Column '.($index + 1), 0, 100),
+                'samples' => $samples,
+                'suggested' => $suggested[$index] ?? null,
+            ];
+        }
+
+        return ['columns' => $columns, 'total_rows' => count(array_filter($rows, fn ($row) => collect($row)->contains(fn ($cell) => $this->cell($cell) !== null)))];
+    }
+
+    /** @return array{0: list<mixed>, 1: list<list<mixed>>} header row and data rows (first sheet) */
+    private function read(UploadedFile $file): array
+    {
+        // Read every cell as text: a CSV phone like "+971500000001" must not turn into a number.
+        $reader = new class extends StringValueBinder implements WithCustomValueBinder {};
+        $sheets = Excel::toArray($reader, $file);
+        $rows = $sheets[0] ?? [];
+        if (count($rows) < 2) {
+            throw new \InvalidArgumentException('The file has no supplier rows.');
+        }
+        $header = array_shift($rows);
+        // Drop trailing columns that are empty in every row, so the screen only lists real columns.
+        $width = count($header);
+        while ($width > 0 && $this->cell($header[$width - 1] ?? null) === null && ! collect($rows)->contains(fn ($row) => $this->cell($row[$width - 1] ?? null) !== null)) {
+            $width--;
+        }
+
+        return [array_slice($header, 0, min($width, 60)), $rows];
+    }
+
+    /**
+     * @param  array<string, mixed>  $mapping  field => column index (null = not imported)
+     * @return array<string, int>
+     */
+    private function checkedMapping(array $mapping, int $columnCount): array
+    {
+        $checked = [];
+        $used = [];
+        foreach ($mapping as $field => $index) {
+            if ($index === null || $index === '') {
+                continue;
+            }
+            if (! array_key_exists($field, self::LABELS) || ! is_int($index) || $index < 0 || $index >= $columnCount) {
+                throw new \InvalidArgumentException('The column choice is not valid. Upload the file again.');
+            }
+            if (isset($used[$index])) {
+                throw new \InvalidArgumentException('One column cannot be used for two fields.');
+            }
+            $used[$index] = true;
+            $checked[$field] = $index;
+        }
+
+        return $checked;
     }
 
     /** @return array<string, int> field => column index */
