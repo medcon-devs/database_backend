@@ -35,6 +35,11 @@ return [
             'suppliers.archive' => 'Archive or reactivate suppliers',
             'suppliers.export' => 'Export suppliers',
         ]],
+        'supplier_invoices' => ['label' => 'Supplier Invoices', 'permissions' => [
+            'supplier_invoices.view' => 'View supplier invoices and download their files',
+            'supplier_invoices.create' => 'Add supplier invoices',
+            'supplier_invoices.edit' => 'Edit, mark as paid, cancel invoices and manage their file',
+        ]],
         'tags' => ['label' => 'Tags', 'permissions' => [
             'tags.view' => 'View tags and their contacts',
             'tags.manage' => 'Create, edit, and delete tags',

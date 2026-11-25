@@ -18,6 +18,11 @@ class Supplier extends Model
 
     protected $casts = ['archived_at' => 'datetime'];
 
+    public function invoices()
+    {
+        return $this->hasMany(SupplierInvoice::class);
+    }
+
     public function scopeForTenant(Builder $query, ?string $tenantId): Builder
     {
         return $tenantId === null
