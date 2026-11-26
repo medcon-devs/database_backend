@@ -37,7 +37,7 @@ class SupplierInvoiceTest extends TestCase
 
     protected function tearDown(): void
     {
-        foreach (SupplierInvoice::whereNotNull('file_path')->pluck('file_path') as $path) {
+        foreach (\App\Models\SupplierInvoiceFile::pluck('file_path') as $path) {
             Storage::disk('local')->delete($path);
         }
         parent::tearDown();
@@ -110,36 +110,53 @@ class SupplierInvoiceTest extends TestCase
         $this->assertSame(['O1'], collect($this->api('GET', $this->url('?status=overdue'))->json('data.invoices'))->pluck('invoice_number')->all());
     }
 
-    public function test_the_file_is_stored_privately_downloaded_replaced_and_removed(): void
+    public function test_several_files_are_stored_privately_downloaded_added_and_removed(): void
     {
         $pdf = UploadedFile::fake()->createWithContent('Invoice 5.pdf', "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF");
-        $id = $this->withToken($this->token)->post($this->url(), $this->body(['invoice_number' => 'F1']) + ['file' => $pdf], ['Accept' => 'application/json'])
-            ->assertCreated()->assertJsonPath('data.file.name', 'Invoice 5.pdf')->assertJsonPath('data.file.mime', 'application/pdf')->json('data.id');
+        $png = UploadedFile::fake()->image('proof.png', 20, 20);
+        $response = $this->withToken($this->token)->post($this->url(), $this->body(['invoice_number' => 'F1']) + ['files' => [$pdf, $png]], ['Accept' => 'application/json'])
+            ->assertCreated()->assertJsonCount(2, 'data.files')->assertJsonPath('data.files.0.name', 'Invoice 5.pdf')->assertJsonPath('data.files.0.mime', 'application/pdf')->assertJsonPath('data.files.1.name', 'proof.png');
+        $id = $response->json('data.id');
+        [$first, $second] = $response->json('data.files');
 
-        $path = SupplierInvoice::findOrFail($id)->file_path;
-        Storage::disk('local')->assertExists($path);
+        $paths = \App\Models\SupplierInvoiceFile::where('supplier_invoice_id', $id)->pluck('file_path')->all();
+        foreach ($paths as $path) {
+            Storage::disk('local')->assertExists($path);
+        }
+        $this->assertStringNotContainsString('file_path', json_encode($response->json()));
 
-        $download = $this->withToken($this->token)->get($this->url("/{$id}/file"))->assertOk();
+        $download = $this->withToken($this->token)->get($this->url("/{$id}/files/{$first['id']}"))->assertOk();
         $this->assertStringContainsString('attachment', $download->headers->get('Content-Disposition'));
         $this->assertStringContainsString('Invoice 5.pdf', $download->headers->get('Content-Disposition'));
         $this->assertSame('nosniff', $download->headers->get('X-Content-Type-Options'));
-        $this->assertStringContainsString('inline', $this->withToken($this->token)->get($this->url("/{$id}/file?inline=1"))->headers->get('Content-Disposition'));
+        $this->assertStringContainsString('inline', $this->withToken($this->token)->get($this->url("/{$id}/files/{$second['id']}?inline=1"))->headers->get('Content-Disposition'));
 
-        $png = UploadedFile::fake()->image('scan.png', 20, 20);
-        $this->withToken($this->token)->post($this->url("/{$id}/file"), ['file' => $png], ['Accept' => 'application/json'])->assertOk()->assertJsonPath('data.file.name', 'scan.png');
-        Storage::disk('local')->assertMissing($path); // the old file is gone
-        $newPath = SupplierInvoice::findOrFail($id)->file_path;
-        Storage::disk('local')->assertExists($newPath);
+        $more = [UploadedFile::fake()->createWithContent('contract.pdf', "%PDF-1.4\n%%EOF"), UploadedFile::fake()->image('scan.jpg', 10, 10)];
+        $this->withToken($this->token)->post($this->url("/{$id}/files"), ['files' => $more], ['Accept' => 'application/json'])->assertOk()->assertJsonCount(4, 'data.files');
 
-        $this->api('DELETE', $this->url("/{$id}/file"))->assertOk()->assertJsonPath('data.file', null);
-        Storage::disk('local')->assertMissing($newPath);
-        $this->withToken($this->token)->get($this->url("/{$id}/file"))->assertNotFound();
+        $this->api('DELETE', $this->url("/{$id}/files/{$first['id']}"))->assertOk()->assertJsonCount(3, 'data.files');
+        Storage::disk('local')->assertMissing($paths[0]);
+        $this->withToken($this->token)->get($this->url("/{$id}/files/{$first['id']}"))->assertNotFound();
+        $this->assertCount(3, $this->api('GET', $this->url("/{$id}"))->json('data.files'));
     }
 
-    public function test_only_pdf_and_images_are_accepted(): void
+    public function test_files_of_one_invoice_cannot_be_read_through_another(): void
+    {
+        $a = $this->withToken($this->token)->post($this->url(), $this->body(['invoice_number' => 'A']) + ['files' => [UploadedFile::fake()->image('a.png', 5, 5)]], ['Accept' => 'application/json'])->json('data');
+        $b = $this->api('POST', $this->url(), $this->body(['invoice_number' => 'B']))->json('data.id');
+
+        $this->withToken($this->token)->get($this->url("/{$b}/files/{$a['files'][0]['id']}"))->assertNotFound();
+        $this->api('DELETE', $this->url("/{$b}/files/{$a['files'][0]['id']}"))->assertNotFound();
+    }
+
+    public function test_only_pdf_and_images_are_accepted_and_the_file_count_is_limited(): void
     {
         $bad = UploadedFile::fake()->createWithContent('run.exe', 'MZ...');
-        $this->withToken($this->token)->post($this->url(), $this->body() + ['file' => $bad], ['Accept' => 'application/json'])->assertStatus(422)->assertJsonValidationErrors(['file']);
+        $this->withToken($this->token)->post($this->url(), $this->body() + ['files' => [$bad]], ['Accept' => 'application/json'])->assertStatus(422)->assertJsonValidationErrors(['files.0']);
+        $this->assertSame(0, $this->supplier->invoices()->count());
+
+        $many = array_map(fn ($i) => UploadedFile::fake()->image("p{$i}.png", 5, 5), range(1, 11));
+        $this->withToken($this->token)->post($this->url(), $this->body() + ['files' => $many], ['Accept' => 'application/json'])->assertStatus(422)->assertJsonValidationErrors(['files']);
         $this->assertSame(0, $this->supplier->invoices()->count());
     }
 

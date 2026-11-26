@@ -16,7 +16,10 @@ class SupplierInvoice extends Model
 
     protected $casts = ['invoice_date' => 'date:Y-m-d', 'due_date' => 'date:Y-m-d', 'paid_at' => 'date:Y-m-d', 'amount' => 'decimal:2'];
 
-    protected $hidden = ['file_path'];
+    public function files()
+    {
+        return $this->hasMany(SupplierInvoiceFile::class)->orderBy('id');
+    }
 
     public function supplier()
     {

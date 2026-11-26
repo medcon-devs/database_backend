@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Supplier;
 use App\Models\SupplierInvoice;
+use App\Models\SupplierInvoiceFile;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -16,12 +17,14 @@ class SupplierInvoiceController extends Controller
 {
     private const DISK = 'local';
 
+    private const MAX_FILES = 10;
+
     public function index(Request $request, int $supplier)
     {
         $model = $this->supplier($request, $supplier);
         $input = $request->validate(['status' => ['nullable', Rule::in(['unpaid', 'overdue', 'paid', 'cancelled'])]]);
 
-        $invoices = $model->invoices()->orderByDesc('invoice_date')->orderByDesc('id')->get();
+        $invoices = $model->invoices()->with('files')->orderByDesc('invoice_date')->orderByDesc('id')->get();
 
         return response()->json(['data' => [
             'invoices' => $invoices->filter(fn (SupplierInvoice $invoice) => ! isset($input['status']) || $invoice->displayStatus() === $input['status'])
@@ -40,23 +43,21 @@ class SupplierInvoiceController extends Controller
 
         $invoice = DB::transaction(function () use ($request, $model, $input) {
             $invoice = $model->invoices()->create([
-                ...Arr::except($input, ['file']),
+                ...Arr::except($input, ['files']),
                 'created_by' => $request->user()->id,
                 'updated_by' => $request->user()->id,
             ]);
-            if ($request->hasFile('file')) {
-                $this->storeFile($invoice, $request->file('file'));
-            }
+            $this->storeFiles($invoice, $request->file('files', []), $request->user()->id);
 
             return $invoice;
         });
 
-        return response()->json(['data' => $this->payload($invoice->fresh()), 'message' => 'Invoice added successfully.'], 201);
+        return response()->json(['data' => $this->payload($invoice->fresh('files')), 'message' => 'Invoice added successfully.'], 201);
     }
 
     public function show(Request $request, int $supplier, int $invoice)
     {
-        return response()->json(['data' => $this->payload($this->invoice($request, $supplier, $invoice))]);
+        return response()->json(['data' => $this->payload($this->invoice($request, $supplier, $invoice)->load('files'))]);
     }
 
     public function update(Request $request, int $supplier, int $invoice)
@@ -65,39 +66,42 @@ class SupplierInvoiceController extends Controller
         $input = $this->validated($request, $model->supplier, $model);
         $model->update([...$input, 'updated_by' => $request->user()->id]);
 
-        return response()->json(['data' => $this->payload($model->fresh()), 'message' => 'Invoice updated successfully.']);
+        return response()->json(['data' => $this->payload($model->fresh('files')), 'message' => 'Invoice updated successfully.']);
     }
 
-    /** Replaces (or adds) the invoice file. */
-    public function uploadFile(Request $request, int $supplier, int $invoice)
+    /** Adds one or more files to an invoice (up to MAX_FILES in total). */
+    public function addFiles(Request $request, int $supplier, int $invoice)
     {
         $model = $this->invoice($request, $supplier, $invoice);
-        $request->validate(['file' => $this->fileRules(true)], $this->fileMessages());
-        $this->storeFile($model, $request->file('file'));
+        $room = max(0, self::MAX_FILES - $model->files()->count());
+        $request->validate(['files' => ['required', 'array', 'min:1', 'max:'.$room], 'files.*' => $this->fileRules()], $this->fileMessages() + ['files.max' => "An invoice can have up to ".self::MAX_FILES.' files.']);
+        $this->storeFiles($model, $request->file('files'), $request->user()->id);
         $model->update(['updated_by' => $request->user()->id]);
 
-        return response()->json(['data' => $this->payload($model->fresh()), 'message' => 'File saved successfully.']);
+        return response()->json(['data' => $this->payload($model->fresh('files')), 'message' => 'Files saved successfully.']);
     }
 
-    public function deleteFile(Request $request, int $supplier, int $invoice)
+    public function deleteFile(Request $request, int $supplier, int $invoice, int $file)
     {
         $model = $this->invoice($request, $supplier, $invoice);
-        $this->removeFile($model);
-        $model->update(['file_path' => null, 'file_name' => null, 'file_mime' => null, 'file_size' => null, 'updated_by' => $request->user()->id]);
+        $record = $model->files()->findOrFail($file);
+        Storage::disk(self::DISK)->delete($record->file_path);
+        $record->delete();
+        $model->update(['updated_by' => $request->user()->id]);
 
-        return response()->json(['data' => $this->payload($model->fresh()), 'message' => 'File removed.']);
+        return response()->json(['data' => $this->payload($model->fresh('files')), 'message' => 'File removed.']);
     }
 
-    public function file(Request $request, int $supplier, int $invoice)
+    public function file(Request $request, int $supplier, int $invoice, int $file)
     {
-        $model = $this->invoice($request, $supplier, $invoice);
-        abort_unless($model->file_path && Storage::disk(self::DISK)->exists($model->file_path), 404);
+        $record = $this->invoice($request, $supplier, $invoice)->files()->findOrFail($file);
+        abort_unless(Storage::disk(self::DISK)->exists($record->file_path), 404);
 
         $inline = $request->boolean('inline');
 
-        return Storage::disk(self::DISK)->response($model->file_path, $model->file_name, [
-            'Content-Type' => $model->file_mime,
-            'Content-Disposition' => ($inline ? 'inline' : 'attachment').'; filename="'.addcslashes($model->file_name, '"\\').'"; filename*=UTF-8\'\''.rawurlencode($model->file_name),
+        return Storage::disk(self::DISK)->response($record->file_path, $record->file_name, [
+            'Content-Type' => $record->file_mime,
+            'Content-Disposition' => ($inline ? 'inline' : 'attachment').'; filename="'.addcslashes($record->file_name, '"\\').'"; filename*=UTF-8\'\''.rawurlencode($record->file_name),
             'X-Content-Type-Options' => 'nosniff',
             'Cache-Control' => 'private, no-store',
         ]);
@@ -118,11 +122,12 @@ class SupplierInvoiceController extends Controller
         if ($current) { // PATCH: only what was sent
             $rules = collect($rules)->map(fn ($rule) => ['sometimes', ...$rule])->all();
         } else {
-            $rules['file'] = $this->fileRules(false);
+            $rules['files'] = ['nullable', 'array', 'max:'.self::MAX_FILES];
+            $rules['files.*'] = $this->fileRules();
         }
         $input = $request->validate($rules, $this->fileMessages() + ['invoice_number.unique' => 'This supplier already has an invoice with this number.', 'due_date.after_or_equal' => 'The due date cannot be before the invoice date.']);
 
-        $input = collect($input)->map(fn ($value, $key) => is_string($value) && $key !== 'file' ? (trim($value) === '' ? null : trim($value)) : $value)->all();
+        $input = collect($input)->map(fn ($value, $key) => is_string($value) ? (trim($value) === '' ? null : trim($value)) : $value)->all();
         if (isset($input['currency'])) {
             $input['currency'] = strtoupper($input['currency']);
         }
@@ -140,32 +145,27 @@ class SupplierInvoiceController extends Controller
         return $input;
     }
 
-    private function fileRules(bool $required): array
+    private function fileRules(): array
     {
-        return [$required ? 'required' : 'nullable', 'file', 'max:10240', 'mimes:pdf,jpg,jpeg,png'];
+        return ['file', 'max:10240', 'mimes:pdf,jpg,jpeg,png'];
     }
 
     private function fileMessages(): array
     {
-        return ['file.mimes' => 'Upload a PDF, JPG or PNG file.', 'file.max' => 'The file must be 10 MB or smaller.'];
+        return ['files.*.mimes' => 'Upload PDF, JPG or PNG files only.', 'files.*.max' => 'Each file must be 10 MB or smaller.', 'files.max' => 'An invoice can have up to '.self::MAX_FILES.' files.'];
     }
 
-    private function storeFile(SupplierInvoice $invoice, $file): void
+    /** @param  array<int, \Illuminate\Http\UploadedFile>  $files */
+    private function storeFiles(SupplierInvoice $invoice, array $files, int $userId): void
     {
-        $this->removeFile($invoice);
-        $extension = strtolower($file->guessExtension() ?: $file->getClientOriginalExtension() ?: 'bin');
-        $path = $file->storeAs('supplier-invoices/'.$invoice->supplier_id, Str::ulid().'.'.$extension, self::DISK);
-        $name = preg_replace('/[\x00-\x1F\x7F\/\\\\:*?"<>|]+/u', '_', basename($file->getClientOriginalName())) ?: 'invoice.'.$extension;
-        $invoice->update([
-            'file_path' => $path, 'file_name' => mb_substr($name, 0, 190),
-            'file_mime' => $file->getMimeType() ?: 'application/octet-stream', 'file_size' => $file->getSize(),
-        ]);
-    }
-
-    private function removeFile(SupplierInvoice $invoice): void
-    {
-        if ($invoice->file_path) {
-            Storage::disk(self::DISK)->delete($invoice->file_path);
+        foreach ($files as $file) {
+            $extension = strtolower($file->guessExtension() ?: $file->getClientOriginalExtension() ?: 'bin');
+            $path = $file->storeAs('supplier-invoices/'.$invoice->supplier_id, Str::ulid().'.'.$extension, self::DISK);
+            $name = preg_replace('/[\x00-\x1F\x7F\/\\\\:*?"<>|]+/u', '_', basename($file->getClientOriginalName())) ?: 'invoice.'.$extension;
+            $invoice->files()->create([
+                'file_path' => $path, 'file_name' => mb_substr($name, 0, 190),
+                'file_mime' => $file->getMimeType() ?: 'application/octet-stream', 'file_size' => $file->getSize(), 'created_by' => $userId,
+            ]);
         }
     }
 
@@ -201,7 +201,7 @@ class SupplierInvoiceController extends Controller
             'display_status' => $invoice->displayStatus(),
             'paid_at' => $invoice->paid_at?->toDateString(),
             'notes' => $invoice->notes,
-            'file' => $invoice->file_path ? ['name' => $invoice->file_name, 'mime' => $invoice->file_mime, 'size' => $invoice->file_size] : null,
+            'files' => $invoice->files->map(fn (SupplierInvoiceFile $file) => ['id' => $file->id, 'name' => $file->file_name, 'mime' => $file->file_mime, 'size' => $file->file_size])->values()->all(),
             'created_at' => $invoice->created_at,
             'updated_at' => $invoice->updated_at,
         ];

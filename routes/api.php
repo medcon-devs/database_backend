@@ -96,9 +96,9 @@ Route::group(['middleware' => ['auth:api', 'active.user']], function () {
     Route::post('suppliers/{supplier}/invoices', [SupplierInvoiceController::class, 'store'])->middleware(['permission:supplier_invoices.create', 'throttle:60,1,supplier-invoice']);
     Route::get('suppliers/{supplier}/invoices/{invoice}', [SupplierInvoiceController::class, 'show'])->middleware('permission:supplier_invoices.view');
     Route::patch('suppliers/{supplier}/invoices/{invoice}', [SupplierInvoiceController::class, 'update'])->middleware('permission:supplier_invoices.edit');
-    Route::get('suppliers/{supplier}/invoices/{invoice}/file', [SupplierInvoiceController::class, 'file'])->middleware(['permission:supplier_invoices.view', 'throttle:60,1,supplier-invoice-file']);
-    Route::post('suppliers/{supplier}/invoices/{invoice}/file', [SupplierInvoiceController::class, 'uploadFile'])->middleware(['permission:supplier_invoices.edit', 'throttle:60,1,supplier-invoice']);
-    Route::delete('suppliers/{supplier}/invoices/{invoice}/file', [SupplierInvoiceController::class, 'deleteFile'])->middleware('permission:supplier_invoices.edit');
+    Route::get('suppliers/{supplier}/invoices/{invoice}/files/{file}', [SupplierInvoiceController::class, 'file'])->middleware(['permission:supplier_invoices.view', 'throttle:60,1,supplier-invoice-file']);
+    Route::post('suppliers/{supplier}/invoices/{invoice}/files', [SupplierInvoiceController::class, 'addFiles'])->middleware(['permission:supplier_invoices.edit', 'throttle:60,1,supplier-invoice']);
+    Route::delete('suppliers/{supplier}/invoices/{invoice}/files/{file}', [SupplierInvoiceController::class, 'deleteFile'])->middleware('permission:supplier_invoices.edit');
     Route::get('suppliers/{supplier}', [SupplierController::class, 'show'])->middleware('permission:suppliers.view');
     Route::patch('suppliers/{supplier}', [SupplierController::class, 'update'])->middleware('permission:suppliers.edit');
     Route::patch('suppliers/{supplier}/status', [SupplierController::class, 'updateStatus'])->middleware('permission:suppliers.archive');
