@@ -38,7 +38,7 @@ return [
         'supplier_invoices' => ['label' => 'Supplier Invoices', 'permissions' => [
             'supplier_invoices.view' => 'View supplier invoices and download their files',
             'supplier_invoices.create' => 'Add supplier invoices',
-            'supplier_invoices.edit' => 'Edit, mark as paid, cancel invoices and manage their file',
+            'supplier_invoices.edit' => 'Edit and delete invoices and manage their files',
         ]],
         'tags' => ['label' => 'Tags', 'permissions' => [
             'tags.view' => 'View tags and their contacts',

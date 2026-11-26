@@ -22,12 +22,12 @@ class SupplierInvoiceController extends Controller
     public function index(Request $request, int $supplier)
     {
         $model = $this->supplier($request, $supplier);
-        $input = $request->validate(['status' => ['nullable', Rule::in(['unpaid', 'overdue', 'paid', 'cancelled'])]]);
+        $input = $request->validate(['client' => ['nullable', Rule::in(SupplierInvoice::CLIENTS)]]);
 
         $invoices = $model->invoices()->with('files')->orderByDesc('invoice_date')->orderByDesc('id')->get();
 
         return response()->json(['data' => [
-            'invoices' => $invoices->filter(fn (SupplierInvoice $invoice) => ! isset($input['status']) || $invoice->displayStatus() === $input['status'])
+            'invoices' => $invoices->filter(fn (SupplierInvoice $invoice) => ! isset($input['client']) || $invoice->client === $input['client'])
                 ->map(fn (SupplierInvoice $invoice) => $this->payload($invoice))->values()->all(),
             'summary' => $this->summary($invoices),
         ]]);
@@ -69,6 +69,17 @@ class SupplierInvoiceController extends Controller
         return response()->json(['data' => $this->payload($model->fresh('files')), 'message' => 'Invoice updated successfully.']);
     }
 
+    /** Removes an invoice together with its files. */
+    public function destroy(Request $request, int $supplier, int $invoice)
+    {
+        $model = $this->invoice($request, $supplier, $invoice);
+        $paths = $model->files()->pluck('file_path');
+        DB::transaction(fn () => $model->delete());
+        Storage::disk(self::DISK)->delete($paths->all());
+
+        return response()->json(['message' => 'Invoice deleted.']);
+    }
+
     /** Adds one or more files to an invoice (up to MAX_FILES in total). */
     public function addFiles(Request $request, int $supplier, int $invoice)
     {
@@ -85,6 +96,9 @@ class SupplierInvoiceController extends Controller
     {
         $model = $this->invoice($request, $supplier, $invoice);
         $record = $model->files()->findOrFail($file);
+        if ($model->files()->count() <= 1) {
+            return $this->fail('An invoice needs at least one file. Add another file before removing this one.', 422);
+        }
         Storage::disk(self::DISK)->delete($record->file_path);
         $record->delete();
         $model->update(['updated_by' => $request->user()->id]);
@@ -115,14 +129,13 @@ class SupplierInvoiceController extends Controller
             'due_date' => ['nullable', 'date', 'after_or_equal:invoice_date'],
             'amount' => ['required', 'numeric', 'min:0', 'max:999999999999.99'],
             'currency' => ['required', 'string', 'size:3', 'alpha'],
-            'status' => ['nullable', Rule::in([SupplierInvoice::STATUS_UNPAID, SupplierInvoice::STATUS_PAID, SupplierInvoice::STATUS_CANCELLED])],
-            'paid_at' => ['nullable', 'date'],
-            'notes' => ['nullable', 'string', 'max:5000'],
+            'client' => ['required', Rule::in(SupplierInvoice::CLIENTS)],
+            'notes' => ['required', 'string', 'max:5000'],
         ];
         if ($current) { // PATCH: only what was sent
             $rules = collect($rules)->map(fn ($rule) => ['sometimes', ...$rule])->all();
         } else {
-            $rules['files'] = ['nullable', 'array', 'max:'.self::MAX_FILES];
+            $rules['files'] = ['required', 'array', 'min:1', 'max:'.self::MAX_FILES];
             $rules['files.*'] = $this->fileRules();
         }
         $input = $request->validate($rules, $this->fileMessages() + ['invoice_number.unique' => 'This supplier already has an invoice with this number.', 'due_date.after_or_equal' => 'The due date cannot be before the invoice date.']);
@@ -130,16 +143,6 @@ class SupplierInvoiceController extends Controller
         $input = collect($input)->map(fn ($value, $key) => is_string($value) ? (trim($value) === '' ? null : trim($value)) : $value)->all();
         if (isset($input['currency'])) {
             $input['currency'] = strtoupper($input['currency']);
-        }
-        if (! $current) {
-            $input['status'] ??= SupplierInvoice::STATUS_UNPAID;
-        } elseif (array_key_exists('status', $input) && $input['status'] === null) {
-            unset($input['status']);
-        }
-        // A paid invoice has a payment date (today if none was given); other statuses have none.
-        $status = $input['status'] ?? $current?->status;
-        if (array_key_exists('status', $input) || array_key_exists('paid_at', $input)) {
-            $input['paid_at'] = $status === SupplierInvoice::STATUS_PAID ? ($input['paid_at'] ?? $current?->paid_at?->toDateString() ?? now()->toDateString()) : null;
         }
 
         return $input;
@@ -152,7 +155,7 @@ class SupplierInvoiceController extends Controller
 
     private function fileMessages(): array
     {
-        return ['files.*.mimes' => 'Upload PDF, JPG or PNG files only.', 'files.*.max' => 'Each file must be 10 MB or smaller.', 'files.max' => 'An invoice can have up to '.self::MAX_FILES.' files.'];
+        return ['files.*.mimes' => 'Upload PDF, JPG or PNG files only.', 'files.*.max' => 'Each file must be 10 MB or smaller.', 'files.max' => 'An invoice can have up to '.self::MAX_FILES.' files.', 'files.required' => 'Attach at least one file.', 'files.min' => 'Attach at least one file.', 'notes.required' => 'Please add a note.', 'client.required' => 'Choose a client.'];
     }
 
     /** @param  array<int, \Illuminate\Http\UploadedFile>  $files */
@@ -169,22 +172,14 @@ class SupplierInvoiceController extends Controller
         }
     }
 
-    /** Totals per currency of the invoices that still count (cancelled ones never do). */
+    /** Total per currency. */
     private function summary($invoices): array
     {
-        return $invoices->reject(fn (SupplierInvoice $invoice) => $invoice->status === SupplierInvoice::STATUS_CANCELLED)
-            ->groupBy('currency')
-            ->map(function ($group, $currency) {
-                $sum = fn ($items) => round((float) $items->sum(fn ($invoice) => (float) $invoice->amount), 2);
-
-                return [
-                    'currency' => $currency,
-                    'outstanding' => $sum($group->where('status', SupplierInvoice::STATUS_UNPAID)),
-                    'overdue' => $sum($group->filter(fn (SupplierInvoice $invoice) => $invoice->displayStatus() === 'overdue')),
-                    'paid' => $sum($group->where('status', SupplierInvoice::STATUS_PAID)),
-                    'count' => $group->count(),
-                ];
-            })->values()->all();
+        return $invoices->groupBy('currency')->map(fn ($group, $currency) => [
+            'currency' => $currency,
+            'total' => round((float) $group->sum(fn (SupplierInvoice $invoice) => (float) $invoice->amount), 2),
+            'count' => $group->count(),
+        ])->values()->all();
     }
 
     private function payload(SupplierInvoice $invoice): array
@@ -197,9 +192,7 @@ class SupplierInvoiceController extends Controller
             'due_date' => $invoice->due_date?->toDateString(),
             'amount' => (float) $invoice->amount,
             'currency' => $invoice->currency,
-            'status' => $invoice->status,
-            'display_status' => $invoice->displayStatus(),
-            'paid_at' => $invoice->paid_at?->toDateString(),
+            'client' => $invoice->client,
             'notes' => $invoice->notes,
             'files' => $invoice->files->map(fn (SupplierInvoiceFile $file) => ['id' => $file->id, 'name' => $file->file_name, 'mime' => $file->file_mime, 'size' => $file->file_size])->values()->all(),
             'created_at' => $invoice->created_at,
