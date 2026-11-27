@@ -260,6 +260,13 @@ Route::group(['middleware' => ['auth:api', 'active.user']], function () {
     Route::post('delete-row', [CSVController::class, 'deleteRow'])->middleware('permission:contacts.delete,contacts.archive');
     Route::post('get_data', [CSVController::class, 'getDataByUserId'])->middleware('permission:contacts.view');
     Route::post('logout', [AuthController::class, 'logout']);
+    Route::get('reauth/status', [\App\Http\Controllers\ReauthController::class, 'status']);
+    Route::post('reauth/register/options', [\App\Http\Controllers\ReauthController::class, 'registerOptions'])->middleware('throttle:20,1,reauth');
+    Route::post('reauth/register', [\App\Http\Controllers\ReauthController::class, 'register'])->middleware('throttle:20,1,reauth');
+    Route::post('reauth/verify/options', [\App\Http\Controllers\ReauthController::class, 'verifyOptions'])->middleware('throttle:30,1,reauth');
+    Route::post('reauth/verify', [\App\Http\Controllers\ReauthController::class, 'verify'])->middleware('throttle:30,1,reauth');
+    Route::post('reauth/fail', [\App\Http\Controllers\ReauthController::class, 'fail'])->middleware('throttle:30,1,reauth');
+    Route::delete('reauth/passkeys/{passkey}', [\App\Http\Controllers\ReauthController::class, 'destroy']);
     Route::get('user-activity', [UserController::class, 'getUserActivity'])->middleware('permission:activity.view_own,activity.view_all');
     Route::post('user-activity-dates', [UserController::class, 'getUserActivityBetweenDates'])->middleware('permission:activity.view_own,activity.view_all');
     Route::get('countries', [UserController::class, 'getCountires']);

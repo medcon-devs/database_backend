@@ -63,6 +63,7 @@ class Kernel extends HttpKernel
         'password.confirm' => \Illuminate\Auth\Middleware\RequirePassword::class,
         'email.api_key' => \App\Http\Middleware\AuthenticateEmailApiKey::class,
         'permission' => \App\Http\Middleware\RequirePermission::class,
+        'reauth' => \App\Http\Middleware\RequireRecentVerification::class,
         'speaker.tenant' => \App\Http\Middleware\EnsureSpeakerTenant::class,
         'signed' => \App\Http\Middleware\ValidateSignature::class,
         'throttle' => \Illuminate\Routing\Middleware\ThrottleRequests::class,
