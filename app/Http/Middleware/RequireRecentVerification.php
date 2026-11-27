@@ -16,7 +16,7 @@ class RequireRecentVerification
     public function handle(Request $request, Closure $next)
     {
         $user = $request->user();
-        if (! config('webauthn.enforce') || ! $user) {
+        if (! config('webauthn.enforce') || ! $user || ! $request->is(...array_map(fn ($path) => 'api/'.$path, config('webauthn.protected_paths')))) {
             return $next($request);
         }
         if (! $this->reauth->hasPasskey($user)) {

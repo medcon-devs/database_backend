@@ -81,7 +81,7 @@ Route::post('v1/email/unsubscribe/{token}', [EmailUnsubscribeController::class, 
 Route::get('/test-timezone', function () {
     return now()->toDateTimeString(); // This should return the current time in Dubai
 });
-Route::group(['middleware' => ['auth:api', 'active.user']], function () {
+Route::group(['middleware' => ['auth:api', 'active.user', 'reauth']], function () {
     Route::get('contacts', [ContactController::class, 'index'])->middleware('permission:contacts.view');
     Route::post('contacts', [ContactController::class, 'store'])->middleware('permission:contacts.create');
     Route::get('contacts/export', [CSVController::class, 'exportCSVDataToExcel'])->middleware('permission:contacts.export');

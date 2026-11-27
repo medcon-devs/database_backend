@@ -22,6 +22,7 @@ class ReauthTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        config(['webauthn.enforce' => true]); // the rest of the test suite runs with enforcement off (phpunit.xml)
         $this->user = User::factory()->create(['access_type' => 'FULL']);
         $this->token = JWTAuth::fromUser($this->user);
         app(ReauthService::class)->clear($this->user);
@@ -90,6 +91,7 @@ class ReauthTest extends TestCase
 
     public function test_the_middleware_blocks_until_the_user_is_registered_and_freshly_verified(): void
     {
+        config(['webauthn.protected_paths' => ['_reauth-probe']]);
         Route::middleware(['api', 'auth:api', 'reauth'])->get('/api/_reauth-probe', fn () => response()->json(['ok' => true]));
 
         $this->api('GET', '/api/_reauth-probe')->assertStatus(423)->assertJsonPath('code', 'REAUTH_ENROLL_REQUIRED');
@@ -105,6 +107,15 @@ class ReauthTest extends TestCase
 
         config(['webauthn.enforce' => false]);
         $this->api('GET', '/api/_reauth-probe')->assertOk();
+    }
+
+    public function test_only_the_protected_contacts_paths_are_locked(): void
+    {
+        $this->addPasskey(); // registered but not verified
+        $this->api('POST', '/api/query-row', ['id' => 1])->assertStatus(423)->assertJsonPath('code', 'REAUTH_REQUIRED');
+        $this->api('GET', '/api/contacts/export')->assertStatus(423);
+        $this->api('GET', '/api/countries')->assertOk();      // not a contacts path
+        $this->api('GET', '/api/reauth/status')->assertOk();  // the verification itself stays reachable
     }
 
     public function test_a_passkey_can_only_be_removed_by_its_owner(): void
