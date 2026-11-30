@@ -141,4 +141,19 @@ class ContactImportMappingTest extends TestCase
 
         $this->upload('/api/upload-csv/preview', $this->csv("A\nb\n"))->assertForbidden();
     }
+    public function test_a_windows_1252_file_with_non_breaking_spaces_and_scientific_phones_imports(): void
+    {
+        $key = Str::lower(Str::random(6));
+        // Saved by Excel on Windows: "UAE" followed by a non-breaking space (byte 0xA0) and phones turned into 9.71E+11.
+        $csv = "FIRST NAME,LAST NAME,EMAIL,PHONE,COUNTRY,SPECIALITY\r\nEbin,Kuriakose,ebin-$key@example.test,,UAE,IT\r\nSohila,Sadek,sohila-$key@example.test,9.71586E+11,UAE,event\r\nShrouk,Gaffar,shrouk-$key@example.test,9.71525E+11,UAE\xA0,Medical\r\nRowan,Khalifa,rowan-$key@example.test,971 50 562 4552,UAE\xA0,Medical\r\n";
+        $mapping = json_encode(['firstname' => 0, 'lastname' => 1, 'email' => 2, 'phone' => 3, 'country' => 4, 'speciality' => 5]);
+
+        $this->upload('/api/upload-csv', $this->csv($csv), ['mapping' => $mapping])->assertOk();
+
+        $rowan = CSVData::where('email', "rowan-$key@example.test")->first();
+        $this->assertSame('UAE', $rowan->country); // the invisible space is gone
+        $this->assertSame('971 50 562 4552', $rowan->phone);
+        $this->assertNull(CSVData::where('email', "sohila-$key@example.test")->value('phone')); // 9.71586E+11 has lost its digits
+        $this->assertSame(4, CSVData::whereIn('email', ["ebin-$key@example.test", "sohila-$key@example.test", "shrouk-$key@example.test", "rowan-$key@example.test"])->count());
+    }
 }

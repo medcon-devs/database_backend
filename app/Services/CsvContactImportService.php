@@ -652,6 +652,10 @@ class CsvContactImportService
             ]]);
         }
 
+        // Excel often leaves non-breaking or zero-width spaces behind ("UAE" + 0xA0): treat them as ordinary spaces.
+        $value = preg_replace('/[\x{00A0}\x{2007}\x{202F}\x{3000}]/u', ' ', $value) ?? $value;
+        $value = preg_replace('/[\x{200B}-\x{200D}\x{2060}\x{FEFF}]/u', '', $value) ?? $value;
+
         return trim($value);
     }
 
