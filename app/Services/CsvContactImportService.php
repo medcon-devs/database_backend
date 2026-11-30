@@ -164,7 +164,8 @@ class CsvContactImportService
             $affectedEmails = DB::transaction(function () use ($contacts, $user, &$counts) {
                 $existing = $this->existingContacts(array_column($contacts, 'email'));
                 $timestamp = now();
-                $writes = [];
+                $writes = []; // new contacts
+                $updates = []; // existing contacts that change; kept apart because every row of one bulk write needs the same columns
                 $histories = [];
 
                 foreach ($contacts as $contact) {
@@ -205,13 +206,9 @@ class CsvContactImportService
                         continue;
                     }
 
-                    // Every row of one bulk write needs the same columns, so existing contacts carry the same ones as new
-                    // contacts (their stored values; only the columns in the update list below are ever changed).
-                    $writes[] = [
+                    $updates[] = [
                         ...$final,
                         'user_id' => $existingContact->user_id,
-                        'microsoft_tenant_id' => $existingContact->microsoft_tenant_id,
-                        'status' => $existingContact->status ?? 'active',
                         'created_at' => $existingContact->created_at ?? $timestamp,
                         'updated_at' => $timestamp,
                     ];
@@ -232,15 +229,17 @@ class CsvContactImportService
 
                 $this->insertHistoriesAndActivities($histories, $user, $timestamp);
 
-                foreach (array_chunk($writes, self::WRITE_CHUNK_SIZE) as $chunk) {
-                    DB::table('csv_data')->upsert(
-                        $chunk,
-                        ['email'],
-                        ['firstname', 'lastname', 'phone', 'country', 'speciality', 'updated_at']
-                    );
+                foreach ([$writes, $updates] as $group) {
+                    foreach (array_chunk($group, self::WRITE_CHUNK_SIZE) as $chunk) {
+                        DB::table('csv_data')->upsert(
+                            $chunk,
+                            ['email'],
+                            ['firstname', 'lastname', 'phone', 'country', 'speciality', 'updated_at']
+                        );
+                    }
                 }
 
-                return array_column($writes, 'email');
+                return array_column([...$writes, ...$updates], 'email');
             });
 
             $this->syncSearchIndex($affectedEmails);
