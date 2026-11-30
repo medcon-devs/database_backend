@@ -205,9 +205,13 @@ class CsvContactImportService
                         continue;
                     }
 
+                    // Every row of one bulk write needs the same columns, so existing contacts carry the same ones as new
+                    // contacts (their stored values; only the columns in the update list below are ever changed).
                     $writes[] = [
                         ...$final,
                         'user_id' => $existingContact->user_id,
+                        'microsoft_tenant_id' => $existingContact->microsoft_tenant_id,
+                        'status' => $existingContact->status ?? 'active',
                         'created_at' => $existingContact->created_at ?? $timestamp,
                         'updated_at' => $timestamp,
                     ];

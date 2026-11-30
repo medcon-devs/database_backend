@@ -156,4 +156,17 @@ class ContactImportMappingTest extends TestCase
         $this->assertNull(CSVData::where('email', "sohila-$key@example.test")->value('phone')); // 9.71586E+11 has lost its digits
         $this->assertSame(4, CSVData::whereIn('email', ["ebin-$key@example.test", "sohila-$key@example.test", "shrouk-$key@example.test", "rowan-$key@example.test"])->count());
     }
+    public function test_a_file_with_new_and_changed_existing_contacts_is_written_in_one_go(): void
+    {
+        $key = Str::lower(Str::random(6));
+        CSVData::create(['firstname' => 'Old', 'lastname' => 'Name', 'email' => "old-$key@example.test", 'country' => 'UAE', 'speciality' => 'IT', 'user_id' => $this->user->id, 'microsoft_tenant_id' => $this->user->microsoft_tenant_id, 'status' => 'active']);
+        $csv = "First,Last,Mail,Phone,Country,Field\nNew,Person,new-$key@example.test,+971111,UAE,Medical\nChanged,Name,old-$key@example.test,+971222,UAE,Medical\n";
+        $mapping = json_encode(['firstname' => 0, 'lastname' => 1, 'email' => 2, 'phone' => 3, 'country' => 4, 'speciality' => 5]);
+
+        $this->upload('/api/upload-csv', $this->csv($csv), ['mapping' => $mapping])->assertOk()->assertJsonPath('data.rows_added', 1)->assertJsonPath('data.rows_updated', 1);
+
+        $this->assertSame('Changed', CSVData::where('email', "old-$key@example.test")->value('firstname'));
+        $this->assertSame('Medical', CSVData::where('email', "old-$key@example.test")->value('speciality'));
+        $this->assertSame('New', CSVData::where('email', "new-$key@example.test")->value('firstname'));
+    }
 }
